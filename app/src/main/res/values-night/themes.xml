@@ -1,0 +1,74 @@
+<resources>
+<style name="Scheme0" parent="AppTheme"><item name="colorPrimary">#85D9BD</item>
+<item name="colorOnPrimary">#00382F</item>
+<item name="colorSecondary">#85D9BD</item>
+<item name="colorOnSecondary">#00382F</item>
+<item name="colorSecondaryContainer">#164F42</item>
+<item name="colorOnSecondaryContainer">#B4F3DD</item>
+<item name="colorPrimaryContainer">#164F42</item>
+<item name="colorOnPrimaryContainer">#B4F3DD</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+<style name="Scheme1" parent="AppTheme"><item name="colorPrimary">#A5C9FF</item>
+<item name="colorOnPrimary">#002F60</item>
+<item name="colorSecondary">#A5C9FF</item>
+<item name="colorOnSecondary">#002F60</item>
+<item name="colorSecondaryContainer">#114677</item>
+<item name="colorOnSecondaryContainer">#D4E4FF</item>
+<item name="colorPrimaryContainer">#114677</item>
+<item name="colorOnPrimaryContainer">#D4E4FF</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+<style name="Scheme2" parent="AppTheme"><item name="colorPrimary">#DAB9FF</item>
+<item name="colorOnPrimary">#391965</item>
+<item name="colorSecondary">#DAB9FF</item>
+<item name="colorOnSecondary">#391965</item>
+<item name="colorSecondaryContainer">#533B75</item>
+<item name="colorOnSecondaryContainer">#EEDBFF</item>
+<item name="colorPrimaryContainer">#533B75</item>
+<item name="colorOnPrimaryContainer">#EEDBFF</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+<style name="Scheme3" parent="AppTheme"><item name="colorPrimary">#FFB1C5</item>
+<item name="colorOnPrimary">#591C31</item>
+<item name="colorSecondary">#FFB1C5</item>
+<item name="colorOnSecondary">#591C31</item>
+<item name="colorSecondaryContainer">#78394C</item>
+<item name="colorOnSecondaryContainer">#FFD9E2</item>
+<item name="colorPrimaryContainer">#78394C</item>
+<item name="colorOnPrimaryContainer">#FFD9E2</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+<style name="Scheme4" parent="AppTheme"><item name="colorPrimary">#FFB878</item>
+<item name="colorOnPrimary">#502600</item>
+<item name="colorSecondary">#FFB878</item>
+<item name="colorOnSecondary">#502600</item>
+<item name="colorSecondaryContainer">#6E3900</item>
+<item name="colorOnSecondaryContainer">#FFDCC0</item>
+<item name="colorPrimaryContainer">#6E3900</item>
+<item name="colorOnPrimaryContainer">#FFDCC0</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+<style name="Scheme5" parent="AppTheme"><item name="colorPrimary">#B3CADF</item>
+<item name="colorOnPrimary">#152F41</item>
+<item name="colorSecondary">#B3CADF</item>
+<item name="colorOnSecondary">#152F41</item>
+<item name="colorSecondaryContainer">#304658</item>
+<item name="colorOnSecondaryContainer">#D6E6F8</item>
+<item name="colorPrimaryContainer">#304658</item>
+<item name="colorOnPrimaryContainer">#D6E6F8</item>
+<item name="colorSurface">#191B1E</item>
+<item name="colorOnSurface">#F1F1F3</item>
+<item name="colorOnSurfaceVariant">#C8C7CA</item>
+</style>
+</resources>

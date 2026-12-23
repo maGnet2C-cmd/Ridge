@@ -1,0 +1,13 @@
+<resources>
+<color name="primary">#006B59</color>
+<color name="onPrimary">#FFFFFF</color>
+<color name="secondary">#B4F3DD</color>
+<color name="onSecondary">#00382F</color>
+<color name="bg">#F6FAF7</color>
+<color name="card">#FFFFFF</color>
+<color name="muted">#E6EFEA</color>
+<color name="ink">#16231F</color>
+<color name="sub">#48625A</color>
+<color name="nav">#DFECE6</color>
+<color name="accent">#85D9B8</color>
+</resources>

@@ -1,0 +1,4 @@
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { google { content { includeGroupByRegex 'androidx.*'; includeGroupByRegex 'com.android.*'; includeGroup 'com.google.android.material'; includeGroup 'com.google.testing.platform' } }; mavenCentral() } }
+rootProject.name = 'Ridge'
+include ':app'
