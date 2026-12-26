@@ -17,11 +17,11 @@ final class Store extends SQLiteOpenHelper {
     }
     final File root;
     private Store(Context c){
-        super(c,"ridge.db",null,4);
+        super(c,"ridge.db",null,5);
         root=new File(c.getFilesDir(),"tracks");root.mkdirs();
     }
     @Override public void onCreate(SQLiteDatabase db){
-        db.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY, title TEXT, sport INTEGER, stamp INTEGER, meters REAL, secs INTEGER, climb INTEGER, hr INTEGER, points INTEGER, remote TEXT UNIQUE, path BLOB, source_time INTEGER NOT NULL DEFAULT 1, ai_text TEXT, ai_source TEXT, ai_ticket TEXT)");
+        db.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY, title TEXT, sport INTEGER, stamp INTEGER, meters REAL, secs INTEGER, climb INTEGER, hr INTEGER, points INTEGER, remote TEXT UNIQUE, path BLOB, source_time INTEGER NOT NULL DEFAULT 1, ai_text TEXT, ai_source TEXT, ai_ticket TEXT, ai_fp TEXT)");
         db.execSQL("CREATE INDEX timeline ON tracks(stamp DESC)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int version){
@@ -31,6 +31,7 @@ final class Store extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE tracks ADD COLUMN ai_source TEXT");
             db.execSQL("ALTER TABLE tracks ADD COLUMN ai_ticket TEXT");
         }
+        if(old<5)db.execSQL("ALTER TABLE tracks ADD COLUMN ai_fp TEXT");
     }
     File original(String id){
         if(!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException();

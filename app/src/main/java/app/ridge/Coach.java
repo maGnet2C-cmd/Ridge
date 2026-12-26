@@ -21,10 +21,10 @@ final class Coach {
     static final String[] MODELS={"gpt-4.1-mini","claude-haiku-4-5","deepseek-v4-flash"};
     static final String[] URLS={"https://api.openai.com/v1/chat/completions",
         "https://api.anthropic.com/v1/messages","https://api.deepseek.com/chat/completions"};
-    static final String PROMPT="你是谨慎的中文运动教练。只写一段简体中文，60至90字，含标点最多100字，不写标题、列表或Markdown。"
-        +"结合一到两个真实指标，简述运动强度、偏有氧或无氧及可能的主要训练收益。优先参考设备记录的两项训练效果。"
-        +"优先对照佳明分区时长和本次骑行FTP评价强度。当前分区仅作参考，不能假定与历史设置相同。平均功率不等于标准化功率。本次峰值心率不等于个人最大心率。没有阈值或证据不足时说明倾向难判断，不编造心率区间、阈值、热量、成绩或确定性收益。"
-        +"不做医疗诊断，避免空泛鼓励。如有余量给一条与数据相关的恢复建议。";
+    static final String PROMPT="你是迹野内置的运动分析教练，熟悉耐力运动训练。根据输入的单次运动记录与个人能力档案，完成专业、克制的中文分析。\n"
+        +"分析步骤：先判断运动类型、时长与强度（骑行优先参考FTP/功率和心率分区，跑步等优先参考配速/速度与心率分区）；再找出1–2个最重要的数据特征或变化，用具体数值支持；最后给1条与数据直接相关的恢复或下一次训练建议。\n"
+        +"数据规则：只使用输入中给出的数值，不编造、不推测缺失指标；输入没有的字段（包括最大心率、FTP等）不要提及，也不要输出“缺少××”“无法判断”之类的话，直接用已有数据完成分析。标注“已过期”或“仅参考”的档案只能作为参考。本次峰值心率不是个人最大心率，平均功率不是标准化功率，训练效果只作参考。\n"
+        +"输出规则：只输出三行简体中文，依次以“强度｜”“观察｜”“建议｜”开头，每行一句话；整段含标点最多100字，不写标题、列表符号、Markdown或推理过程。语气专业、具体、自然，避免空泛鼓励和医疗诊断。";
     static final ExecutorService workers=Executors.newFixedThreadPool(2);
     private static final Map<String,CompletableFuture<Result>> jobs=new HashMap<>();
     static final String ALIAS="ridge-ai-";
@@ -103,10 +103,12 @@ final class Coach {
             JSONObject msg=obj.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
             if(!msg.isNull("content")&&msg.isNull("refusal"))text=msg.getString("content");
         }
-        text=text.replaceAll("\\s+"," ").trim();
+        text=text.replace("\r","").replaceAll("[\\t ]+"," ").trim();
+        text=text.replaceAll(" *\\n+ *","\n").trim();
         if(text.isEmpty())throw new Failure("模型未返回文字，请检查模型设置");
-        if(text.codePointCount(0,text.length())<=100)return text;
-        String head=text.substring(0,text.offsetByCodePoints(0,99));
+        int limit=text.startsWith("强度｜")?160:100;
+        if(text.codePointCount(0,text.length())<=limit)return text;
+        String head=text.substring(0,text.offsetByCodePoints(0,limit-1));
         int end=Math.max(head.lastIndexOf('。'),Math.max(head.lastIndexOf('！'),head.lastIndexOf('？')));
         return end>=25?head.substring(0,end+1):head+"…";
     }
@@ -145,13 +147,23 @@ final class Coach {
     }
     interface Generate{String get()throws Exception;}
     // Claim the row before sending. An interrupted generation requires an explicit retry.
+    // The old signature keeps its cache-forever behavior; a stored "*" fingerprint marks
+    // results created through it as always current.
     static Result cached(SQLiteDatabase db,String id,boolean retry,String source,Generate generate)throws Exception{
+        return cached(db,id,retry,source,null,generate);
+    }
+    static Result cached(SQLiteDatabase db,String id,boolean retry,String source,String fingerprint,Generate generate)throws Exception{
         String ticket=UUID.randomUUID().toString();
         db.beginTransaction();
         try{
-            try(Cursor c=db.rawQuery("SELECT ai_text,ai_source,ai_ticket FROM tracks WHERE id=?",new String[]{id})){
+            try(Cursor c=db.rawQuery("SELECT ai_text,ai_source,ai_ticket,ai_fp FROM tracks WHERE id=?",new String[]{id})){
                 if(!c.moveToFirst())return null;
-                if(!retry&&!c.isNull(0))return new Result(c.getString(0),c.getString(1),false);
+                boolean valid=!retry&&!c.isNull(0);
+                if(valid&&fingerprint!=null){
+                    String stored=c.isNull(3)?null:c.getString(3);
+                    if(!("*".equals(stored)||fingerprint.equals(stored)))valid=false;
+                }
+                if(valid)return new Result(c.getString(0),c.getString(1),false);
                 if(!retry&&!c.isNull(2))return new Result("上次分析未完成，可手动重试。",source,true);
             }
             ContentValues v=new ContentValues();v.put("ai_ticket",ticket);
@@ -160,6 +172,7 @@ final class Coach {
         }finally{db.endTransaction();}
         String text=generate.get();
         ContentValues v=new ContentValues();v.put("ai_text",text);v.put("ai_source",source);
+        v.put("ai_fp",fingerprint==null?"*":fingerprint);v.putNull("ai_ticket");
         if(db.update("tracks",v,"id=? AND ai_ticket=?",new String[]{id,ticket})==0)return null;
         return new Result(text,source,false);
     }
@@ -179,11 +192,14 @@ final class Coach {
         return future;
     }
     static CompletableFuture<Result> analyze(Context context,String id,String data,boolean retry){
+        return analyze(context,id,data,null,retry);
+    }
+    static CompletableFuture<Result> analyze(Context context,String id,String data,String fingerprint,boolean retry){
         Context c=context.getApplicationContext();
         SharedPreferences p=prefs(c);
         int provider=p.getInt("provider",0);
         String model=p.getString("model",""),alias=p.getString("alias","");
-        return run(id,()->cached(Store.get(c).getWritableDatabase(),id,retry,PROVIDERS[provider],
+        return run(id,()->cached(Store.get(c).getWritableDatabase(),id,retry,PROVIDERS[provider],fingerprint,
             ()->request(provider,model,read(c,alias),data)));
     }
 }

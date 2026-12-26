@@ -85,6 +85,9 @@ final class Fitness {
         if(!fresh(hrDate))return null;
         return zones.getOrDefault(sport==1?"RUNNING":sport==2?"CYCLING":"DEFAULT",zones.get("DEFAULT"));
     }
+    Zone zoneForDetail(int sport){
+        return zones.getOrDefault(sport==1?"RUNNING":sport==2?"CYCLING":"DEFAULT",zones.get("DEFAULT"));
+    }
     String detail(Track t){
         Zone z=zone(t.sport);
         String data=z==null?"":"\n佳明目前心率分区配置参考(bpm) "+z.describe()+z.distribution(t);

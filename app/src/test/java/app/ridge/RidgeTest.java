@@ -637,4 +637,135 @@ public class RidgeTest {
         assertTrue(Daily.plan(c,h,date,selector).text.contains("步行"));
         assertEquals(2,calls[0]);
     }
+    @Test public void coachSummaryKeepsStructuredLines()throws Exception{
+        org.json.JSONObject msg=new org.json.JSONObject().put("content","强度｜有氧为主，心率平稳。\n观察｜后半程配速略降。\n建议｜今天注意补水和早睡。");
+        org.json.JSONObject obj=new org.json.JSONObject().put("choices",new org.json.JSONArray().put(new org.json.JSONObject().put("message",msg)));
+        String summary=null;
+        try{summary=Coach.summary(0,obj);}catch(Exception e){fail(e.toString());}
+        assertEquals(3,summary.split("\n").length);
+        assertTrue(summary.startsWith("强度｜"));assertTrue(summary.contains("\n观察｜"));assertTrue(summary.contains("\n建议｜"));
+        assertTrue(Coach.PROMPT.contains("不要提及"));assertTrue(Coach.PROMPT.contains("强度｜"));
+        assertTrue(Daily.PROMPT.contains("最近建议"));assertTrue(Daily.PROMPT.contains("直接写出"));
+    }
+    @Test public void agentContextUsesStaleProfileAndEstimatesFtp()throws Exception{
+        android.content.Context c=RuntimeEnvironment.getApplication();Fitness.clear(c);
+        LocalDate now=LocalDate.now();
+        Fitness.refresh(c,path->path.equals(Fitness.HR)?testZones():"{}",new org.json.JSONArray(),"cn-");
+        Fitness.prefs(c).edit().putString("hrDate",now.minusDays(200).toString())
+            .putInt("ftp",250).putString("rideDate",now.minusDays(200).toString()).putString("source","活动详情").commit();
+        Track ride=new Track();ride.sport=2;ride.secs=1500;ride.meters=12000;ride.avgPower=250;ride.hr=145;
+        long start=1700000000000L;
+        for(int i=0;i<=1500;i++){
+            Track.Pt p=new Track.Pt(30,120,start+i*1000L,145,10,8,false);p.power=250;ride.points.add(p);
+        }
+        String data=CoachAgent.detailContext(c,ride,new Analysis(ride));
+        assertTrue(data.contains("佳明心率档案"));assertTrue(data.contains("最大 182"));assertTrue(data.contains("已过期"));
+        assertTrue(data.contains("佳明骑行FTP"));assertTrue(data.contains("250 W"));
+        assertTrue(data.contains("最佳20分钟平均功率 250 W"));assertTrue(data.contains("估算FTP约 238 W"));
+        assertTrue(data.contains("本次功率分布"));assertFalse(data.contains("缺少"));
+        assertEquals(1500,CoachAgent.powerDurations(ride,250)[3]);
+        Fitness.clear(c);
+    }
+    @Test public void coachFingerprintRefreshesStaleCache()throws Exception{
+        Store.instance=null;Store db=Store.get(RuntimeEnvironment.getApplication());
+        db.deleteAll();assertTrue(db.add(gpx(),null,null,0));
+        String id=db.list().get(0).id;
+        int[] calls={0};Coach.Generate generate=()->{calls[0]++;return "分析结果";};
+        assertEquals("分析结果",Coach.cached(db.getWritableDatabase(),id,false,"OpenAI","fp-1",generate).text);
+        assertEquals(1,calls[0]);
+        Coach.cached(db.getWritableDatabase(),id,false,"OpenAI","fp-1",generate);assertEquals(1,calls[0]);
+        Coach.cached(db.getWritableDatabase(),id,false,"OpenAI","fp-2",generate);assertEquals(2,calls[0]);
+        db.deleteAll();assertTrue(db.add(gpx(),null,null,0));id=db.list().get(0).id;
+        Coach.cached(db.getWritableDatabase(),id,false,"Legacy",()->"旧版本缓存");
+        assertEquals("旧版本缓存",Coach.cached(db.getWritableDatabase(),id,false,"OpenAI","fp-3",generate).text);
+        assertEquals(2,calls[0]);
+        db.deleteAll();db.close();Store.instance=null;
+    }
+    void prepareDailyAgent(android.content.Context c,LocalDate day)throws Exception{
+        org.json.JSONObject wx=new org.json.JSONObject(forecast(1).toString());
+        wx.put("time",new org.json.JSONArray().put(day.toString()));
+        Daily.prefs(c).edit().clear().putString("area","test").putString("city","深圳").putBoolean("ai",true)
+            .putString("wxKey","test"+day).putLong("wxTime",System.currentTimeMillis()).putString("wx",wx.toString()).commit();
+        Coach.prefs(c).edit().putString("alias","mock-alias").commit();
+    }
+    void setAgentWeather(android.content.Context c,LocalDate day)throws Exception{
+        org.json.JSONObject wx=new org.json.JSONObject(forecast(1).toString());
+        wx.put("time",new org.json.JSONArray().put(day.toString()));
+        Daily.prefs(c).edit().putString("wxKey","test"+day).putLong("wxTime",System.currentTimeMillis()).putString("wx",wx.toString()).commit();
+    }
+    @Test public void dailyAgentGeneratesAndVaries()throws Exception{
+        android.content.Context c=RuntimeEnvironment.getApplication();LocalDate day=LocalDate.now();
+        prepareDailyAgent(c,day);
+        Daily.History h=new Daily.History(Arrays.asList(recent(1,1,1800,5),recent(4,1,1800,5)),day);
+        int[] calls={0};
+        String first="今天可轻松跑 3.2 公里，配速约 6′40″/公里，保持能完整说话的节奏。";
+        Daily.Writer writer=(data,key)->{
+            calls[0]++;assertFalse(data.contains("深圳"));assertFalse(data.contains("latitude"));
+            assertTrue(data.contains("今天日期 "+day));assertTrue(data.contains("候选方案"));
+            return first;
+        };
+        Daily.Advice a=Daily.planAgent(c,h,day,writer,false);
+        assertEquals(first,a.text);assertEquals(1,calls[0]);
+        Daily.Advice cached=Daily.planAgent(c,h,day,writer,false);
+        assertEquals(first,cached.text);assertEquals(1,calls[0]);
+        String second="今天改为轻松骑行 20 公里，均速约 20 公里/小时，注意补水和拉伸。";
+        Daily.Advice manual=Daily.planAgent(c,h,day,(data,key)->{
+            calls[0]++;assertTrue(data.contains("今天上一次建议"));assertTrue(data.contains(first));return second;
+        },true);
+        assertEquals(second,manual.text);assertEquals(2,calls[0]);
+        setAgentWeather(c,day.plusDays(1));
+        Daily.History nextHistory=new Daily.History(Arrays.asList(recent(1,1,1800,5),recent(4,1,1800,5)),day.plusDays(1));
+        String third="今天安排轻松步行 25 分钟，保持能轻松交谈的强度，睡前做 5 分钟拉伸。";
+        Daily.Advice next=Daily.planAgent(c,nextHistory,day.plusDays(1),(data,key)->{
+            calls[0]++;assertTrue(data.contains("1天前"));assertTrue(data.contains(second));return third;
+        },false);
+        assertEquals(third,next.text);assertEquals(3,calls[0]);
+    }
+    @Test public void dailyAgentRetriesRepeatedSuggestion()throws Exception{
+        android.content.Context c=RuntimeEnvironment.getApplication();LocalDate day=LocalDate.now();
+        prepareDailyAgent(c,day);
+        Daily.History h=new Daily.History(Arrays.asList(recent(1,1,1800,5),recent(4,1,1800,5)),day);
+        String first="今天可轻松跑 3.2 公里，配速约 6′40″/公里，保持能完整说话的节奏。";
+        Daily.planAgent(c,h,day,(data,key)->first,false);
+        setAgentWeather(c,day.plusDays(1));
+        int[] calls={0};
+        Daily.History nextHistory=new Daily.History(Arrays.asList(recent(1,1,1800,5),recent(4,1,1800,5)),day.plusDays(1));
+        Daily.Advice next=Daily.planAgent(c,nextHistory,day.plusDays(1),(data,key)->{
+            calls[0]++;
+            if(calls[0]==1)return first;
+            assertTrue(data.contains("上一次输出与最近建议相同"));
+            return "今天改为轻松步行 25 分钟，保持能轻松交谈的强度，晚上早睡恢复。";
+        },false);
+        assertEquals(2,calls[0]);assertTrue(next.text.contains("步行"));
+    }
+    @Test public void launchAutoSyncDefaultsOffAndPersists(){
+        android.content.Context c=RuntimeEnvironment.getApplication();
+        Sync.prefs(c).edit().clear().commit();
+        assertFalse(Sync.launchAutoOn(c));
+        Sync.setLaunchAuto(c,true);assertTrue(Sync.launchAutoOn(c));
+        Sync.setLaunchAuto(c,false);assertFalse(Sync.launchAutoOn(c));
+        Sync.prefs(c).edit().clear().commit();
+    }
+    int countViews(View v,Class<?> type){
+        int count=type.isInstance(v)?1:0;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++)count+=countViews(group.getChildAt(i),type);
+        }
+        return count;
+    }
+    @Test public void fitnessCardUsesAbilityBars()throws Exception{
+        Store.instance=null;android.content.Context c=RuntimeEnvironment.getApplication();
+        Fitness.clear(c);
+        Fitness.refresh(c,path->path.equals(Fitness.HR)?testZones():"{}",new org.json.JSONArray(),"cn-");
+        Fitness.prefs(c).edit().putInt("ftp",250).putString("rideDate",LocalDate.now().toString()).putString("source","活动详情").commit();
+        Sync.prefs(c).edit().clear().putString("key","x").putInt("mapMode",0).commit();
+        MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();idle();
+        a.go(4);idle();shot(a,"fitnessCardTop");
+        assertEquals(2,countViews(a.body,AbilityBar.class));
+        View card=a.body.getChildAt(5);
+        a.scroll.scrollTo(0,Math.max(0,card.getTop()-a.d(12)));shot(a,"fitnessCard");
+        a.scroll.scrollTo(0,Math.max(0,card.getBottom()-a.scroll.getHeight()+a.d(72)));shot(a,"fitnessCardBottom");
+        a.finish();Fitness.clear(c);Sync.prefs(c).edit().clear().commit();Store.instance=null;
+    }
 }

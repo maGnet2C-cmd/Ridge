@@ -1,5 +1,5 @@
 package app.ridge;
-import android.app.job.*;
+import android.app.job.JobScheduler;
 import android.content.*;
 import android.security.keystore.*;
 import android.util.Base64;
@@ -16,14 +16,14 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.*;
 
-public class Sync extends JobService {
+public class Sync {
     static final ExecutorService io=Executors.newSingleThreadExecutor();
     static final String ALIAS="ridge-garmin";
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("private",0);}
     static void key(Context c,String raw,boolean cn)throws Exception{
         KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
         if(raw.isEmpty()){
-            Fitness.clear(c);schedule(c,false);prefs(c).edit().remove("key").remove("iv").remove("last").remove("status").apply();
+            Fitness.clear(c);setLaunchAuto(c,false);prefs(c).edit().remove("key").remove("iv").remove("last").remove("status").apply();
             ks.deleteEntry(ALIAS);return;
         }
         KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
@@ -42,18 +42,22 @@ public class Sync extends JobService {
         cipher.init(Cipher.DECRYPT_MODE,ks.getKey(ALIAS,null),new GCMParameterSpec(128,Base64.decode(p.getString("iv",""),2)));
         return new String(cipher.doFinal(Base64.decode(p.getString("key",""),2)),StandardCharsets.UTF_8);
     }
-    static void schedule(Context c,boolean on){
+    private static final int LEGACY_JOB=111;
+    static void cancelLegacy(Context c){
         JobScheduler j=c.getSystemService(JobScheduler.class);
-        if(on)on=j.schedule(new JobInfo.Builder(111,new ComponentName(c,Sync.class))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(6*3600_000L).setPersisted(true).build())==JobScheduler.RESULT_SUCCESS;
-        else j.cancel(111);
-        prefs(c).edit().putBoolean("auto",on).apply();
+        if(j!=null)try{j.cancel(LEGACY_JOB);}catch(Exception ignored){}
     }
-    Future<?> running;
-    public boolean onStartJob(JobParameters params){
-        running=io.submit(()->{if(prefs(this).getBoolean("auto",false))runSync(this,1,msg->{});jobFinished(params,false);});return true;
+    static void setLaunchAuto(Context c,boolean on){
+        cancelLegacy(c);
+        prefs(c).edit().remove("auto").putBoolean("launchAuto",on).apply();
     }
-    public boolean onStopJob(JobParameters params){if(running!=null)running.cancel(true);return true;}
+    static boolean launchAutoOn(Context c){
+        return prefs(c).getBoolean("launchAuto",false);
+    }
+    /** Kept for old call sites; background JobScheduler syncing has been removed. */
+    static void schedule(Context c,boolean on){
+        setLaunchAuto(c,on);
+    }
     static class ApiError extends IOException{
         final int code;
         long retryMillis;

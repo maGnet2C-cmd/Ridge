@@ -65,6 +65,7 @@ public class MainActivity extends AppCompatActivity {
     int mix(int first,int last,float amount){return androidx.core.graphics.ColorUtils.blendARGB(first,last,amount);}
     @Override protected void onCreate(Bundle b){
         prefs=Sync.prefs(this);
+        Sync.cancelLegacy(this);
         if(prefs.contains("mb"))prefs.edit().remove("mb").apply();
         if(!prefs.contains("mapMode")){
             int oldBase=prefs.getInt("base",0);
@@ -136,6 +137,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         reload();
+        autoSyncOnLaunch(b!=null);
     }
     @Override public void onSaveInstanceState(Bundle b){
         super.onSaveInstanceState(b);
@@ -154,7 +156,11 @@ public class MainActivity extends AppCompatActivity {
             b.putBundle("detail",state);
         }
     }
-    @Override protected void onResume(){super.onResume();root.removeCallbacks(planClock);root.post(planClock);if(loaded&&!busy&&!demo&&detail==null&&prefs.getBoolean("auto",false))reload();}
+    @Override protected void onResume(){super.onResume();root.removeCallbacks(planClock);root.post(planClock);}
+    void autoSyncOnLaunch(boolean restored){
+        if(restored||demo||!Sync.launchAutoOn(this)||!prefs.contains("key"))return;
+        task("正在自动增量同步",()->Sync.runSync(this,1,this::report),true);
+    }
     void reload(){
         Bundle saved=restoreDetail;
         restoreDetail=null;
@@ -393,16 +399,16 @@ public class MainActivity extends AppCompatActivity {
     void dailySettings(){
         SharedPreferences p=Daily.prefs(this);
         LinearLayout l=aiBox();l.addView(label("今日运动建议",18));space(l,7);
-        l.addView(txt("首页按近 30 天记录和今日天气生成建议。天气约每 3 小时更新，未设城市或天气不可用时仅给出室内活动或休息建议。",14,sub,false));space(l,8);
+        l.addView(txt("结合近 30 天运动、今日天气与佳明能力生成可执行的今日计划。",14,sub,false));space(l,8);
         l.addView(btn(p.contains("area")?"天气城市 · "+p.getString("city",""):"设置天气城市",0,this::cityDialog,true),lp(M,W));
         TextView attribution=txt("天气来源 · Open-Meteo  ↗",13,primary,true);
         pad(attribution,0,8);attribution.setOnClickListener(v->link("https://open-meteo.com/"));l.addView(attribution);
         boolean enabled=Coach.prefs(this).contains("key");
-        MaterialSwitch sw=new MaterialSwitch(this);sw.setTextColor(ink);sw.setText("由 AI 选择今日计划");
+        MaterialSwitch sw=new MaterialSwitch(this);sw.setTextColor(ink);sw.setText("由 AI 生成今日计划");
         sw.setChecked(enabled&&p.getBoolean("ai",false));sw.setEnabled(enabled);
         sw.setOnCheckedChangeListener((button,on)->p.edit().putBoolean("ai",on).apply());
         l.addView(sw,lp(M,W));
-        l.addView(txt((enabled?"":"请先配置上方 AI 服务。")+"开启后，将近 30 天训练统计、心率分区、骑行 FTP、天气和备选计划发给已配置的 AI，可能产生费用。仅发送汇总，不发送城市、坐标和轨迹。关闭时由本机选择。",13,sub,false));
+        l.addView(txt((enabled?"":"请先在上方配置 AI 服务。")+"开启后由 AI 生成计划，仅发送训练、天气和能力汇总（不含城市与轨迹），可能产生费用。",13,sub,false));
         add(l,14);
     }
     void home(ArrayList<Track> list){
@@ -962,24 +968,95 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout l=box(card);LinearLayout h=row();flex(h,label(title,17));h.addView(txt(fmt("%.1f – %.1f %s",min,max,unit),13,sub,false));
         l.addView(h);space(l,12);l.addView(new Charts(this,Arrays.copyOf(vals,n),null,color,-1),lp(M,d(98)));add(l,12);
     }
+    LinearLayout zoneAbility(String title,Fitness.Zone z,boolean expired){
+        LinearLayout g=col();clip(g,muted,18);pad(g,14,12);
+        LinearLayout head=row();head.addView(label(title,15));
+        TextView meta=txt(zoneMeta(z,expired),12,sub,false);
+        meta.setSingleLine(true);meta.setGravity(Gravity.END);
+        meta.setAutoSizeTextTypeUniformWithConfiguration(8,12,1,2);
+        flex(head,meta);g.addView(head,lp(M,W));
+        space(g,9);
+        if(z.complete){
+            float[] weights=new float[5];
+            int top=Math.max(z.max,z.floor[4]+1);
+            for(int i=0;i<4;i++)weights[i]=Math.max(1,z.floor[i+1]-z.floor[i]);
+            weights[4]=Math.max(1,top-z.floor[4]);
+            int[] colors={0xff7999a3,0xff52a4d1,0xff27af89,0xfff19938,0xffdb5252};
+            AbilityBar bar=new AbilityBar(this,weights,new String[]{"Z1","Z2","Z3","Z4","Z5"},colors,sub);
+            bar.setContentDescription(title+"心率分区条 Z1 至 Z5");
+            g.addView(bar,lp(M,W));
+            space(g,4);
+            StringBuilder lower=new StringBuilder("Z1–Z5 下限 ");
+            for(int i=0;i<5;i++){
+                if(i>0)lower.append(" / ");
+                lower.append(z.floor[i]);
+            }
+            lower.append(" bpm");
+            TextView label=txt(lower.toString(),11,sub,false);
+            label.setSingleLine(true);
+            label.setAutoSizeTextTypeUniformWithConfiguration(8,11,1,2);
+            g.addView(label,lp(M,W));
+        }else{
+            g.addView(txt("Z1–Z5 心率阈值尚未完整配置",12,sub,false),lp(M,W));
+        }
+        return g;
+    }
+    String zoneMeta(Fitness.Zone z,boolean expired){
+        List<String> parts=new ArrayList<>();
+        if(z.max>0)parts.add("最大 "+z.max);
+        if(z.rest>0)parts.add("静息 "+z.rest);
+        if(z.threshold>0)parts.add("阈值 "+z.threshold);
+        if(expired)parts.add("已过期");
+        return String.join(" · ",parts);
+    }
     void fitnessCard(){
         Fitness f=new Fitness(this);
         LinearLayout panel=box(card);
-        panel.addView(label("佳明运动能力",18));space(panel,6);
+        panel.addView(label("佳明运动能力",18));space(panel,5);
         panel.addView(txt(f.status,13,sub,false));
         if(!f.hrDate.isEmpty()){
-            space(panel,10);
-            panel.addView(txt("心率分区 · bpm · "+f.hrDate+(Fitness.fresh(f.hrDate)?"":" · 已过期"),13,primary,true));
-        }
-        for(int i=0;i<Fitness.TYPES.length;i++){
-            Fitness.Zone z=f.zones.get(Fitness.TYPES[i]);if(z==null)continue;
-            space(panel,8);panel.addView(txt(Fitness.LABELS[i]+"  "+z.describe(),14,ink,false));
+            space(panel,12);
+            LinearLayout h=row();flex(h,txt("心率分区 · bpm",13,primary,true));
+            h.addView(txt(f.hrDate+(Fitness.fresh(f.hrDate)?"":" · 已过期"),12,sub,false));
+            panel.addView(h,lp(M,W));
+            int shown=0;
+            for(int i=0;i<Fitness.TYPES.length;i++){
+                Fitness.Zone z=f.zones.get(Fitness.TYPES[i]);if(z==null)continue;
+                space(panel,8);panel.addView(zoneAbility(Fitness.LABELS[i]+"心率",z,!Fitness.fresh(f.hrDate)),lp(M,W));
+                shown++;
+            }
+            if(shown==0){space(panel,8);panel.addView(txt("暂无可用心率分区",13,sub,false));}
         }
         space(panel,12);
-        panel.addView(txt("骑行 FTP    "+(f.ftp>0?f.ftp+" W":"暂无记录"),16,ink,true));
-        if(f.ftp>0)panel.addView(txt(f.rideDate+" · "+f.source+(f.recent?"":" · 已过期"),13,sub,false));
-        space(panel,8);
-        panel.addView(txt("随活动同步更新。FTP 来自骑行记录。超过 90 天的档案不用于今日建议，原活动的 FTP 仍可用于分析该次骑行。",13,sub,false));
+        LinearLayout ftp=col();clip(ftp,muted,18);pad(ftp,14,12);
+        LinearLayout head=row();flex(head,label("骑行 FTP",15));
+        head.addView(txt(f.ftp>0?f.ftp+" W":"暂无记录",f.ftp>0?24:14,f.ftp>0?primary:sub,true));
+        ftp.addView(head,lp(M,W));
+        if(f.ftp>0){
+            StringBuilder meta=new StringBuilder();
+            if(!f.rideDate.isEmpty())meta.append(f.rideDate).append(" · ");
+            meta.append(f.source.isEmpty()?"佳明档案":f.source);
+            if(!f.recent)meta.append(" · 已过期");
+            TextView m=txt(meta.toString(),12,sub,false);
+            m.setSingleLine(true);m.setAutoSizeTextTypeUniformWithConfiguration(8,12,1,2);
+            space(ftp,3);ftp.addView(m,lp(M,W));
+            space(ftp,10);
+            float[] weights={55,20,15,15,15,30};
+            int[] colors={0xff7999a3,0xff52a4d1,0xff27af89,0xfff19938,0xffdb5252,0xffa572de};
+            AbilityBar bar=new AbilityBar(this,weights,new String[]{"Z1","Z2","Z3","Z4","Z5","Z6"},colors,sub);
+            bar.setContentDescription("骑行功率区间条 Z1 至 Z6");
+            ftp.addView(bar,lp(M,W));
+            space(ftp,4);
+            int lo=Math.round(f.ftp*.55f),hi=Math.round(f.ftp*.65f);
+            TextView cap=txt("按 FTP 百分比划分 · 轻松骑参考 "+lo+"–"+hi+" W",11,sub,false);
+            cap.setSingleLine(true);cap.setAutoSizeTextTypeUniformWithConfiguration(8,11,1,2);
+            ftp.addView(cap,lp(M,W));
+        }else{
+            space(ftp,3);ftp.addView(txt("同步骑行记录后显示功率区间",12,sub,false));
+        }
+        panel.addView(ftp,lp(M,W));
+        space(panel,10);
+        panel.addView(txt(f.hrDate.isEmpty()&&f.ftp<=0?"同步佳明后显示心率分区与骑行 FTP。":"随佳明同步更新；超过 90 天的档案仅作参考。",12,sub,false));
         space(panel,8);panel.addView(btn("更新心率与 FTP",R.drawable.ic_sync,()->sync(3),true),lp(M,W));
         add(panel,14);
     }
@@ -992,7 +1069,7 @@ public class MainActivity extends AppCompatActivity {
             l.addView(txt(Coach.PROVIDERS[p.getInt("provider",0)]+"  ·  "+p.getString("model",""),14,primary,true));
             space(l,6);
         }
-        l.addView(txt("首次打开运动详情时自动生成百字内总结，再次打开读取本机结果。仅发送运动类型、时长、距离、心率分区、骑行 FTP 等汇总指标，不发送名称、时间戳或 GPS 轨迹。",14,sub,false));
+        l.addView(txt("打开运动详情时由 AI 生成简评，仅发送运动指标与能力档案，不含名称、时间、位置或轨迹。",14,sub,false));
         space(l,10);
         l.addView(btn(enabled?"更换供应商或密钥":"配置 AI 服务",0,()->{
             if(!busy)choose("选择 AI 供应商",Coach.PROVIDERS,p.getInt("provider",-1),this::coachDialog);
@@ -1000,7 +1077,7 @@ public class MainActivity extends AppCompatActivity {
         if(enabled)l.addView(btn("关闭分析并移除密钥",0,()->new MaterialAlertDialogBuilder(this)
             .setTitle("移除本机 AI 密钥？").setMessage("停止新的分析。已发送的请求可能仍会完成。已保存的总结将保留，重新配置后可查看。")
             .setNegativeButton("取消",null).setPositiveButton("移除",(d,i)->task("正在移除",()->{
-                Coach.remove(this);Daily.prefs(this).edit().remove("ai").remove("hash").apply();return "已关闭 AI 分析";
+                Coach.remove(this);Daily.prefs(this).edit().remove("ai").remove("hash").apply();Daily.forget(this);return "已关闭 AI 分析";
             },true)).show(),true),lp(M,W));
         add(l,16);
     }
@@ -1051,10 +1128,17 @@ public class MainActivity extends AppCompatActivity {
             void load(boolean manual){
                 if(detail!=t||!cardView.isEnabled())return;
                 cardView.setEnabled(false);progress.setVisibility(View.VISIBLE);
-                source.setText("");
-                if(t.coachText==null)text.setText("正在分析本次运动…");
-                String data=Coach.metrics(t,analysis)+new Fitness(MainActivity.this).detail(t);
-                Coach.analyze(MainActivity.this,t.id,data,manual).thenAccept(result->runOnUiThread(()->{
+                if(t.coachText==null){source.setText("");text.setText("正在分析本次运动…");}
+                String data=CoachAgent.detailContext(MainActivity.this,t,analysis);
+                String fingerprint;
+                try{fingerprint=CoachAgent.fingerprint(data);}
+                catch(Exception error){
+                    progress.setVisibility(View.GONE);cardView.setEnabled(true);
+                    if(t.coachText!=null)saved();
+                    else text.setText("分析失败，请检查网络或模型设置。点击卡片可重试。");
+                    return;
+                }
+                Coach.analyze(MainActivity.this,t.id,data,fingerprint,manual).thenAccept(result->runOnUiThread(()->{
                     if(isDestroyed()||detail!=t)return;
                     progress.setVisibility(View.GONE);cardView.setEnabled(true);
                     if(result==null||result.failed){
@@ -1070,7 +1154,8 @@ public class MainActivity extends AppCompatActivity {
         Display display=new Display();
         cardView.setOnClickListener(v->confirmRegenerate(" AI 运动分析",
             "将使用最新可用的运动指标再次请求 AI，可能产生费用。成功后会替换原分析。",()->display.load(true)));
-        if(t.coachText!=null)display.saved();else display.load(false);
+        if(t.coachText!=null)display.saved();
+        display.load(false);
     }
     void settings(){
         top("我的",0,"",null);
@@ -1092,8 +1177,8 @@ public class MainActivity extends AppCompatActivity {
             l.addView(btn("下载全部历史",R.drawable.ic_down,()->new MaterialAlertDialogBuilder(this)
                 .setTitle("下载全部可用的活动？").setMessage("将逐页下载原始文件，可能消耗大量流量和时间。建议使用 Wi-Fi 并保持应用开启。再次执行时会跳过已下载的活动。")
                 .setNegativeButton("取消",null).setPositiveButton("下载",(a,b)->sync(2)).show(),true),lp(M,W));
-            space(l,8);MaterialSwitch sw=new MaterialSwitch(this);sw.setText("后台增量同步");sw.setTextColor(ink);sw.setChecked(prefs.getBoolean("auto",false));sw.setOnCheckedChangeListener((v,on)->Sync.schedule(this,on));l.addView(sw,lp(M,W));
-            l.addView(txt("约每 6 小时检查一次，由系统调度。首次增量同步从 7 天前开始，此后回查上次同步日期前 7 天。",13,sub,false));
+            space(l,8);MaterialSwitch sw=new MaterialSwitch(this);sw.setText("启动时自动增量同步");sw.setTextColor(ink);sw.setChecked(Sync.launchAutoOn(this));sw.setOnCheckedChangeListener((v,on)->Sync.setLaunchAuto(this,on));l.addView(sw,lp(M,W));
+            l.addView(txt("开启后，每次启动应用自动同步上次同步日期前 7 天内的新活动；默认关闭。",13,sub,false));
             space(l,12);l.addView(btn("断开连接",0,()->new MaterialAlertDialogBuilder(this).setTitle("清除本机密钥？").setMessage("本机运动能力档案将清除，已下载的运动将保留。若要撤销密钥，请同时前往佳明网站。")
                 .setNegativeButton("取消",null).setPositiveButton("断开",(a,b)->task("正在断开",()->{Sync.key(this,"",true);return "已断开";},true)).show(),true),lp(M,W));
         }else l.addView(btn("连接佳明",R.drawable.ic_sync,this::connect,false),lp(M,W));
@@ -1109,20 +1194,21 @@ public class MainActivity extends AppCompatActivity {
         l.addView(erase,lp(M,W));
         add(l,12);
         add(btn(demo?"退出示例":"查看示例轨迹",R.drawable.ic_map,()->{demo=!demo;sport=period=0;go(0);},true),14);
-        add(txt("迹野  1.0   ·   个人非商业使用\n解析使用 Garmin FIT SDK，地形底图可选。",13,sub,false),22);
+        add(txt("迹野  1.0.1   ·   个人非商业使用\n解析使用 Garmin FIT SDK，地形底图可选。",13,sub,false),22);
         TextView osm=txt("© OpenStreetMap contributors  ↗",13,primary,true);osm.setOnClickListener(v->link("https://www.openstreetmap.org/copyright"));add(osm,7);
     }
     void confirmEraseLocal(){
         if(busy){toast("请等待当前任务完成");return;}
         new MaterialAlertDialogBuilder(this).setTitle("删除本机所有运动数据？")
-                .setMessage("将永久清空本机的运动记录、轨迹和原始文件，并暂停后台同步。佳明账号、应用偏好和已导出的备份会保留。")
+                .setMessage("将永久清空本机的运动记录、轨迹和原始文件，并关闭启动时自动同步。佳明账号、应用偏好和已导出的备份会保留。")
                 .setNegativeButton("取消",null)
                 .setPositiveButton("删除", (dialog,which)->{
                     if(busy){toast("请等待当前任务完成");return;}
-                    Sync.schedule(this,false);
+                    Sync.setLaunchAuto(this,false);
                     task("正在清空本机数据",()->{
                         prefs.edit().remove("last").remove("status").apply();
                         Daily.prefs(this).edit().remove("hash").remove("choice").remove("attempt").apply();
+                        Daily.forget(this);
                         Fitness.clear(this);
                         int leftover=store.deleteAll();
                         return leftover==0?"已清空本机运动数据":"运动记录已清空，部分文件未能删除，请重试";
