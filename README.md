@@ -1,4 +1,4 @@
-# 迹野 · Ridge 1.0.1
+# 迹野 · Ridge 1.1.0
 
 一款以个人热力图为核心的 Android 运动日志。把跑步、骑行和徒步轨迹叠在一张地图上，按日期和运动类型筛选，看看哪些路常走、哪些地方只去过一次。
 
@@ -17,10 +17,11 @@
 ## 可以做什么
 
 - **回看常走路线**。在全屏地图上切换运动细线与热度渐变，调整配色、线宽和透明度，导出当前视图为 PNG。支持离线轨迹、深浅色街道、有字或无字底图、等高线和骑行地图。
+- **回收自己的路线记忆**。「我的路段」入口只在「我的」页最上方。它会从历史轨迹中自动识别反复经过至少 3 次的路段，包括同一条路线里的重复子路段；列表默认只显示超过 1 km 的跑步路段和超过 5 km 的骑行路段（步行、徒步沿用 300 m 的识别下限），显示距离、爬升与经过次数，可重命名或隐藏。识别结果和经过记录保存在本机 SQLite，普通打开直接读取数据库；每次增量同步后会自动检查并更新路段数据。城市会自动识别，并在筛选栏最左侧提供“城市”筛选。配置 AI 后，会结合路段关键 GPS 点和附近地名自动起名（每个名称不超过 10 个字）。详情页提供带底图可交互地图、累计爬升和带年份的经过记录，点击任意经过记录可跳转到对应运动详情。「同路时光机」在运动详情里自动寻找最相似的历史路线，按里程叠加轨迹并对比配速、心率、功率和分段差异；启用 AI 时还会生成只基于对比数据的解读。
 - **复盘单次训练**。全屏查看路线，比较每公里跑步分段或每 5 公里骑行分段。按原始文件提供的数据展示海拔、心率分布、功率、步频或踏频。
 - **管理运动记录**。导入 FIT、GPX 或 ZIP，按文件内容去重，导出和恢复本机备份。支持佳明中国区或国际区单账号、手动增量同步、历史下载和可选的启动时自动增量同步（默认关闭）。
 - **参考个人能力**。同步佳明心率分区，从骑行记录提取带日期的 FTP。首页结合近 30 天训练量和所选城市的天气，给出跑步、骑行、步行或休息建议。
-- **按需启用 AI**。支持 OpenAI、Claude 和 DeepSeek。内置运动分析 Agent 根据单次运动数据与个人能力档案生成结构化短评，档案更新后自动刷新缓存，点卡片可确认重新生成。每日建议会参考近期负荷、天气和过往建议，由 AI 直接生成并避免与原建议重复。每日计划的 AI 功能有单独开关。
+- **按需启用 AI**。支持 OpenAI、Claude 和 DeepSeek。内置运动分析 Agent 根据单次运动数据与个人能力档案生成结构化短评，档案更新后自动刷新缓存，点卡片可确认重新生成。每日建议会参考近期负荷、天气和过往建议，由 AI 直接生成并避免与原建议重复；同路对比只发送对比数值，不含轨迹、日期或活动名称。每日计划的 AI 功能有单独开关。
 
 ## 第一次使用
 
@@ -43,7 +44,7 @@
 
 密钥通过 Android Keystore 加密存储。导出的备份含原始位置数据，未加密，不包含密钥和 AI 总结。请妥善保管。
 
-在线地图服务会收到请求区域和 IP，天气服务会收到搜索词或城市中心坐标。启用 AI 后，所选供应商会收到相关运动汇总、心率配置和可用的 FTP 等数据，可能产生费用。应用不会向 AI 发送原始轨迹、活动名称或佳明密钥。
+在线地图服务会收到请求区域和 IP，天气服务会收到搜索词或城市中心坐标。启用 AI 后，所选供应商会收到相关运动汇总、心率配置和可用的 FTP 等数据，可能产生费用；启用「我的路段」AI 命名后，还会收到路线关键 GPS 点和附近地名。附近城市与地名通过 [Photon](https://photon.komoot.io/) 查询（失败时依次使用 [Nominatim](https://nominatim.openstreetmap.org/) 和 [BigDataCloud](https://www.bigdatacloud.com/)），其中 Photon、Nominatim 基于 OpenStreetMap。运动分析与同路对比仍不会向 AI 发送活动名称、日期、原始轨迹或佳明密钥。
 
 FTP 来自已有运动记录，可能滞后。训练建议仅供参考。应用用于查看已有运动，不录制实时 GPS。
 
@@ -60,4 +61,4 @@ FTP 来自已有运动记录，可能滞后。训练建议仅供参考。应用�
 
 ## 数据与服务
 
-运动数据解析使用 [Garmin FIT SDK](https://developer.garmin.com/fit/get-the-sdk/)，同步使用 [Garmin Connect Personal API](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/)。地图数据及样式来源包括 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)、[OpenFreeMap](https://openfreemap.org/)、[OpenMapTiles](https://openmaptiles.org/)、[OpenTopoMap](https://opentopomap.org/) 和 [CyclOSM](https://www.cyclosm.org/)。轨迹显示参考 [Dérive](https://github.com/erik/derive)。天气与地名来自 [Open-Meteo](https://open-meteo.com/) 和 [GeoNames](https://www.geonames.org/)。各项服务和数据适用其各自的许可及使用条款。
+运动数据解析使用 [Garmin FIT SDK](https://developer.garmin.com/fit/get-the-sdk/)，同步使用 [Garmin Connect Personal API](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/)。地图数据及样式来源包括 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)、[OpenFreeMap](https://openfreemap.org/)、[OpenMapTiles](https://openmaptiles.org/)、[OpenTopoMap](https://opentopomap.org/) 和 [CyclOSM](https://www.cyclosm.org/)。轨迹显示参考 [Dérive](https://github.com/erik/derive)。天气与城市搜索来自 [Open-Meteo](https://open-meteo.com/)；路段 AI 命名的附近地名来自 [Photon](https://photon.komoot.io/)（备用 [Nominatim](https://nominatim.openstreetmap.org/)），基于 OpenStreetMap 数据。各项服务和数据适用其各自的许可及使用条款。

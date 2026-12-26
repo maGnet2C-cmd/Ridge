@@ -21,11 +21,14 @@ import com.google.android.material.snackbar.Snackbar;
 import java.io.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 import java.util.function.*;
 import static app.ridge.Track.*;
 import static android.view.ViewGroup.LayoutParams.*;
 
 public class MainActivity extends AppCompatActivity {
+    static final ExecutorService CITY_WORKERS=Executors.newFixedThreadPool(6);
     static final int M=MATCH_PARENT,W=WRAP_CONTENT;
     static final int IMPORT=10,BACKUP=11,EXPORT=12;
     static final String[] TABS={"首页","运动","热力图","统计","我的"};
@@ -54,6 +57,29 @@ public class MainActivity extends AppCompatActivity {
     LinearLayout routeHeader;
     Bundle restoreDetail;
     ScrollView scroll;
+    boolean segmentsPage,segmentsShowHidden,segmentsLoading;
+    String segmentsError;
+    int segmentSport,segmentGeneration,segmentTimesGeneration,segmentNamingGeneration,segmentNamingDone,segmentNamingTotal;
+    boolean segmentNamingRunning,segmentNamingFailed,segmentCityRunning,segmentCityFailed;
+    String segmentNamingError,segmentCityError,segmentCityFilter;
+    int segmentCityGeneration;
+    RouteMemory.Segment selectedSegment,detailReturnSegment;
+    Track segmentMapTrack;
+    int segmentReturnScroll;
+    ArrayList<RouteMemory.Segment> segmentCache;
+    String segmentCacheKey;
+    ArrayList<RouteMemory.Route> routeCache;
+    String routeCacheKey;
+    final Object routeLock=new Object();
+    Track timeFor;
+    List<RouteMemory.Match> timeMatches;
+    int timeGeneration;
+    boolean comparePage,compareLoading;
+    Track compareCurrent,compareOther;
+    RouteMemory.Compare comparison;
+    String compareError,compareAiFingerprint,compareAiText,compareAiError;
+    boolean compareAiLoading;
+    int compareGeneration,compareBackScroll,compareAiGeneration;
     int d(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
     static final String[] schemes={"跟随系统壁纸","松林绿","海湾蓝","紫藤","玫瑰","琥珀","岩石灰"};
     int themeIndex;
@@ -127,10 +153,18 @@ public class MainActivity extends AppCompatActivity {
         if(b!=null){restoreDetail=b.getBundle("detail");tab=b.getInt("tab");demo=b.getBoolean("demo");sport=b.getInt("sport");period=b.getInt("period");year=b.getInt("year",year);
             from=b.containsKey("from")?LocalDate.ofEpochDay(b.getLong("from")):null;to=b.containsKey("to")?LocalDate.ofEpochDay(b.getLong("to")):null;}
         nav.setSelectedItemId(tab+1);
-        nav.setOnItemSelectedListener(item->{tab=item.getItemId()-1;limit=24;detail=null;show();return true;});
+        nav.setOnItemSelectedListener(item->{tab=item.getItemId()-1;limit=24;detail=null;detailReturnSegment=null;segmentsPage=false;selectedSegment=null;comparePage=false;show();return true;});
         getOnBackPressedDispatcher().addCallback(this,new androidx.activity.OnBackPressedCallback(true){
             @Override public void handleOnBackPressed(){
                 if(expandedRoute!=null){closeExpandedRoute();return;}
+                if(comparePage){closeCompare();return;}
+                if(detailReturnSegment!=null){
+                    detail=null;selectedSegment=detailReturnSegment;detailReturnSegment=null;segmentsPage=true;show();
+                    if(scroll!=null)scroll.post(()->{if(scroll!=null)scroll.scrollTo(0,segmentReturnScroll);});
+                    return;
+                }
+                if(selectedSegment!=null){selectedSegment=null;show();return;}
+                if(segmentsPage){segmentsPage=false;segmentsShowHidden=false;show();return;}
                 if(detail!=null){detail=null;show();if(scroll!=null)scroll.post(()->{if(scroll!=null)scroll.scrollTo(0,scrollY);});}
                 else if(tab!=0)go(0);
                 else finish();
@@ -171,6 +205,7 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 all=data;loaded=true;
+                invalidateRoutes();
                 if(restored!=null)detail=restored;
                 show();
                 if(restored!=null){
@@ -192,7 +227,10 @@ public class MainActivity extends AppCompatActivity {
         }
         return null;
     }
-    void go(int i){if(i==tab){detail=null;show();}else nav.setSelectedItemId(i+1);}
+    void go(int i){
+        if(i!=tab){segmentsPage=false;selectedSegment=null;detailReturnSegment=null;comparePage=false;}
+        if(i==tab){detail=null;show();}else nav.setSelectedItemId(i+1);
+    }
     void toast(String s){Snackbar.make(root,s,Snackbar.LENGTH_LONG).setAnchorView(nav).show();}
     LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
@@ -251,15 +289,17 @@ public class MainActivity extends AppCompatActivity {
     void show(){
         if(!loaded)return;
         if(expandedRoute!=null)closeExpandedRoute();
+        segmentMapTrack=null;
         if(map!=null&&map.getParent()==stage)stage.removeView(map);
         container.removeAllViews();map=null;scroll=null;mapHeader=null;mapLegend=null;mapZoom=null;
-        boolean fullscreen=tab==2&&detail==null;
+        boolean subpage=comparePage||selectedSegment!=null||segmentsPage;
+        boolean fullscreen=tab==2&&detail==null&&!subpage;
         root.setBackgroundColor(fullscreen?Color.TRANSPARENT:bg);
         WindowInsetsControllerCompat bars=WindowCompat.getInsetsController(getWindow(),stage);
         boolean lightBars=!fullscreen&&androidx.core.graphics.ColorUtils.calculateLuminance(bg)>.5;
         bars.setAppearanceLightStatusBars(lightBars);
         bars.setAppearanceLightNavigationBars(androidx.core.graphics.ColorUtils.calculateLuminance(bg)>.5);
-        nav.setVisibility(detail==null?View.VISIBLE:View.GONE);
+        nav.setVisibility(detail==null&&!subpage?View.VISIBLE:View.GONE);
         nav.setBackgroundColor(mix(card,primary,.11f));
         nav.setLayoutParams(lp(M,W));
         if(demo&&examples==null)examples=Track.examples();
@@ -268,6 +308,9 @@ public class MainActivity extends AppCompatActivity {
         body=col();body.setClipToPadding(false);body.setPadding(d(18),d(14),d(18),d(18));
         scroll=new ScrollView(this);scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(body,new ScrollView.LayoutParams(M,W));container.addView(scroll);
+        if(comparePage){compareScreen();return;}
+        if(selectedSegment!=null){segmentDetail();return;}
+        if(segmentsPage){segments();return;}
         if(detail!=null){details();return;}
         if(tab==4){settings();return;}
         if(list.isEmpty()){welcome();return;}
@@ -459,9 +502,482 @@ public class MainActivity extends AppCompatActivity {
         flex(l,text);l.setOnClickListener(v->open(t));add(l,10);
     }
     void open(Track t){
+        detailReturnSegment=null;
         scrollY=scroll==null?0:scroll.getScrollY();
         task("正在读取运动",()->{Track result=store.detail(t);runOnUiThread(()->{detail=result;show();});return "";},false);
     }
+    LinearLayout subpageBar(String title){
+        LinearLayout bar=row();
+        bar.addView(icon(R.drawable.ic_back,"返回",()->getOnBackPressedDispatcher().onBackPressed(),primary,muted));
+        space(bar,10);
+        TextView name=label(title,23);name.setSingleLine();flex(bar,name);
+        return bar;
+    }
+    String sourceKey(List<Track> source,boolean demo){
+        long h=demo?0x9e3779b97f4a7c15L:0x243f6a8885a308d3L;
+        for(Track t:source)h=31*h+t.id.hashCode();
+        h=31*h+source.size();
+        return Long.toHexString(h);
+    }
+    ArrayList<RouteMemory.Route> ensureRoutes(List<Track> source,boolean demo)throws Exception{
+        String key=(demo?"demo:":"local:")+sourceKey(source,demo);
+        synchronized(routeLock){
+            if(routeCache!=null&&key.equals(routeCacheKey))return routeCache;
+            ArrayList<RouteMemory.Route> loaded=RouteMemory.routes(store,source);
+            routeCache=loaded;routeCacheKey=key;
+            if(!key.equals(segmentCacheKey)){segmentCache=null;segmentCacheKey=null;}
+            return loaded;
+        }
+    }
+    void invalidateRoutes(){
+        synchronized(routeLock){
+            routeCache=null;routeCacheKey=null;segmentCache=null;segmentCacheKey=null;
+        }
+        segmentGeneration++;
+        segmentTimesGeneration++;
+        segmentNamingGeneration++;
+        segmentCityGeneration++;
+        segmentNamingRunning=false;segmentNamingFailed=false;segmentNamingError=null;
+        segmentCityRunning=false;segmentCityFailed=false;segmentCityError=null;
+        segmentsLoading=false;segmentsError=null;
+    }
+    void openSegments(){
+        segmentsPage=true;selectedSegment=null;detailReturnSegment=null;segmentsShowHidden=false;segmentNamingFailed=false;segmentNamingError=null;segmentCityFailed=false;segmentCityError=null;
+        if(segmentCache==null&&!segmentsLoading)loadSegments();
+        show();
+    }
+    void loadSegments(){
+        if(segmentsLoading)return;
+        segmentsLoading=true;segmentsError=null;segmentNamingGeneration++;segmentNamingRunning=false;segmentNamingFailed=false;segmentNamingError=null;
+        segmentCityGeneration++;segmentCityRunning=false;segmentCityFailed=false;segmentCityError=null;
+        int generation=++segmentGeneration;
+        boolean useDemo=demo;
+        if(useDemo&&examples==null)examples=Track.examples();
+        final List<Track> source=new ArrayList<>(useDemo?examples:all);
+        final boolean demoMode=useDemo;
+        Sync.io.execute(()->{
+            try{
+                ArrayList<RouteMemory.Segment> result;
+                if(demoMode){
+                    List<RouteMemory.Route> routes=ensureRoutes(source,true);
+                    result=RouteMemory.segments(routes);
+                    SegmentRepository.fillAscents(store,result,source,true);
+                }else result=SegmentRepository.loadOrBuild(store,source);
+                result.removeIf(s->!SegmentRepository.eligible(s));
+                String key=(demoMode?"demo:":"local:")+sourceKey(source,demoMode);
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=segmentGeneration)return;
+                    segmentsLoading=false;segmentCache=result;segmentCacheKey=key;
+                    if(segmentsPage)show();
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=segmentGeneration)return;
+                    segmentsLoading=false;segmentsError="路段识别失败，请稍后重试";
+                    if(segmentsPage)show();
+                });
+            }
+        });
+    }
+    Chip plainChip(String text,boolean selected,Runnable click){
+        Chip c=new Chip(this);c.setText(text);c.setTextSize(13);c.setCheckable(true);c.setChecked(selected);
+        c.setOnClickListener(v->click.run());
+        return c;
+    }
+    String segmentAiName(RouteMemory.Segment s){
+        String sig=SegmentNaming.signature(s);
+        if(!sig.equals(prefs.getString("segaisig:"+s.id,"")))return "";
+        return SegmentNaming.clean(prefs.getString("segai:"+s.id,""));
+    }
+    String segmentName(RouteMemory.Segment s){
+        String custom=prefs.getString("segname:"+s.id,"");
+        if(!custom.isEmpty())return SegmentNaming.clip(custom,SegmentNaming.MAX_NAME);
+        String ai=segmentAiName(s);
+        return ai.isEmpty()?s.defaultName:ai;
+    }
+    boolean segmentHidden(RouteMemory.Segment s){return prefs.getBoolean("seghide:"+s.id,false);}
+    boolean hasSegmentAiNames(){
+        if(segmentCache==null)return false;
+        for(RouteMemory.Segment s:segmentCache)if(!segmentAiName(s).isEmpty())return true;
+        return false;
+    }
+    String segmentCity(RouteMemory.Segment s){
+        String sig=SegmentNaming.signature(s);
+        if(prefs.contains("segcity:"+sig))return prefs.getString("segcity:"+sig,null);
+        return demo?"示例":null;
+    }
+    String segmentPlaces(RouteMemory.Segment s){
+        String sig=SegmentNaming.signature(s);
+        return prefs.contains("segplaces:"+sig)?prefs.getString("segplaces:"+sig,""):null;
+    }
+    void ensureSegmentCities(){
+        if(demo||segmentCache==null||segmentsLoading||segmentCityRunning||segmentCityFailed)return;
+        ArrayList<RouteMemory.Segment> todo=new ArrayList<>();
+        for(RouteMemory.Segment s:segmentCache)if(segmentCity(s)==null)todo.add(s);
+        if(todo.isEmpty())return;
+        startSegmentCities(todo);
+    }
+    void startSegmentCities(ArrayList<RouteMemory.Segment> todo){
+        if(todo.isEmpty())return;
+        final int generation=++segmentCityGeneration;
+        final int dataGeneration=segmentGeneration;
+        segmentCityRunning=true;segmentCityFailed=false;segmentCityError=null;
+        final ArrayList<RouteMemory.Segment> batch=new ArrayList<>(todo);
+        final int threads=Math.min(6,batch.size());
+        final AtomicInteger cursor=new AtomicInteger(0);
+        final AtomicReference<Exception> failure=new AtomicReference<>();
+        final CountDownLatch latch=new CountDownLatch(threads);
+        for(int t=0;t<threads;t++){
+            CITY_WORKERS.execute(()->{
+                try{
+                    while(true){
+                        if(generation!=segmentCityGeneration||dataGeneration!=segmentGeneration)return;
+                        int index=cursor.getAndIncrement();
+                        if(index>=batch.size())break;
+                        RouteMemory.Segment s=batch.get(index);
+                        ArrayList<RouteMemory.Geo> key=SegmentNaming.keyPoints(s.points);
+                        SegmentNaming.Location location;
+                        if(key.isEmpty())location=new SegmentNaming.Location("","");
+                        else{
+                            RouteMemory.Geo middle=key.get(key.size()/2);
+                            location=SegmentNaming.location(middle.lat,middle.lon);
+                        }
+                        String sig=SegmentNaming.signature(s);
+                        String city=location.city.isEmpty()?"未知城市":location.city;
+                        prefs.edit().putString("segcity:"+sig,city).putString("segplaces:"+sig,location.places).apply();
+                    }
+                }catch(Exception error){
+                    failure.compareAndSet(null,error);
+                }finally{
+                    latch.countDown();
+                }
+            });
+        }
+        Coach.workers.execute(()->{
+            try{latch.await();}catch(InterruptedException error){Thread.currentThread().interrupt();failure.compareAndSet(null,error);}
+            runOnUiThread(()->{
+                if(isDestroyed()||generation!=segmentCityGeneration)return;
+                segmentCityRunning=false;
+                if(failure.get()!=null){segmentCityFailed=true;segmentCityError="城市识别失败，可点击重试";}
+                if(segmentsPage)show();
+            });
+        });
+    }
+    void ensureSegmentNaming(){
+        if(demo||segmentCache==null||segmentsLoading||segmentCityRunning||segmentNamingRunning||segmentNamingFailed)return;
+        if(!Coach.prefs(this).contains("key"))return;
+        ArrayList<RouteMemory.Segment> todo=new ArrayList<>();
+        for(RouteMemory.Segment s:segmentCache){
+            if(!prefs.getString("segname:"+s.id,"").isEmpty())continue;
+            if(segmentAiName(s).isEmpty())todo.add(s);
+        }
+        if(todo.isEmpty())return;
+        startSegmentNaming(todo);
+    }
+    void startSegmentNaming(ArrayList<RouteMemory.Segment> todo){
+        if(todo.isEmpty())return;
+        final int namingGeneration=++segmentNamingGeneration;
+        final int dataGeneration=segmentGeneration;
+        segmentNamingRunning=true;segmentNamingFailed=false;segmentNamingError=null;
+        segmentNamingDone=0;segmentNamingTotal=todo.size();
+        final ArrayList<RouteMemory.Segment> batchTodo=new ArrayList<>(todo);
+        final ArrayList<RouteMemory.Segment> allSegments=new ArrayList<>(segmentCache);
+        final Context app=getApplicationContext();
+        Coach.workers.execute(()->{
+            try{
+                LinkedHashSet<String> used=new LinkedHashSet<>();
+                for(RouteMemory.Segment s:allSegments){
+                    String custom=prefs.getString("segname:"+s.id,"");
+                    if(!custom.isEmpty())used.add(SegmentNaming.clip(custom,SegmentNaming.MAX_NAME));
+                    else{
+                        String ai=segmentAiName(s);
+                        if(!ai.isEmpty())used.add(ai);
+                    }
+                }
+                int named=0;
+                for(int offset=0;offset<batchTodo.size();offset+=SegmentNaming.BATCH){
+                    if(namingGeneration!=segmentNamingGeneration||dataGeneration!=segmentGeneration)return;
+                    if(!Coach.prefs(app).contains("key"))throw new Coach.Failure("请先在“我的 → AI 运动分析”配置服务");
+                    ArrayList<RouteMemory.Segment> batch=new ArrayList<>(batchTodo.subList(offset,Math.min(batchTodo.size(),offset+SegmentNaming.BATCH)));
+                    StringBuilder request=new StringBuilder("已用名称：").append(used.isEmpty()?"无":String.join("、",used)).append('\n');
+                    for(int i=0;i<batch.size();i++){
+                        RouteMemory.Segment s=batch.get(i);
+                        ArrayList<RouteMemory.Geo> key=SegmentNaming.keyPoints(s.points);
+                        if(key.isEmpty())continue;
+                        RouteMemory.Geo middle=key.get(key.size()/2);
+                        String places=segmentPlaces(s);
+                        if(places==null){
+                            SegmentNaming.Location location=SegmentNaming.location(middle.lat,middle.lon);
+                            String sig=SegmentNaming.signature(s);
+                            prefs.edit().putString("segcity:"+sig,location.city.isEmpty()?"未知城市":location.city)
+                                    .putString("segplaces:"+sig,location.places).apply();
+                            places=location.places;
+                        }
+                        request.append("\n[").append(i+1).append("]\n")
+                                .append(SegmentNaming.routeContext(s,null,places)).append('\n');
+                    }
+                    String raw=Coach.nameRoutes(app,request.toString());
+                    if(namingGeneration!=segmentNamingGeneration||dataGeneration!=segmentGeneration)return;
+                    ArrayList<String> names=SegmentNaming.names(raw,batch.size());
+                    if(names.isEmpty())throw new IOException("AI 未返回可用的路段名称");
+                    for(int i=0;i<names.size()&&i<batch.size();i++){
+                        RouteMemory.Segment s=batch.get(i);
+                        String name=names.get(i);
+                        prefs.edit().putString("segai:"+s.id,name)
+                                .putString("segaisig:"+s.id,SegmentNaming.signature(s)).apply();
+                        used.add(name);named++;
+                    }
+                    segmentNamingDone=Math.min(segmentNamingTotal,segmentNamingDone+batch.size());
+                }
+                final boolean incomplete=named<batchTodo.size();
+                runOnUiThread(()->{
+                    if(isDestroyed()||namingGeneration!=segmentNamingGeneration)return;
+                    segmentNamingRunning=false;
+                    if(incomplete){segmentNamingFailed=true;segmentNamingError="部分路段未返回名称，可点击重试";}
+                    if(segmentsPage){int y=scroll==null?0:scroll.getScrollY();show();if(scroll!=null)scroll.post(()->{if(scroll!=null)scroll.scrollTo(0,y);});}
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(isDestroyed()||namingGeneration!=segmentNamingGeneration)return;
+                    segmentNamingRunning=false;segmentNamingFailed=true;
+                    segmentNamingError=error instanceof Coach.Failure?error.getMessage():"AI 命名失败，请检查网络、模型或额度";
+                    if(segmentsPage)show();
+                });
+            }
+        });
+    }
+    void chooseSegmentCity(){
+        if(segmentCache==null)return;
+        final LinkedHashMap<String,Integer> counts=new LinkedHashMap<>();
+        for(RouteMemory.Segment s:segmentCache){
+            String city=segmentCity(s);
+            if(city!=null)counts.merge(city,1,Integer::sum);
+        }
+        if(counts.isEmpty()){toast("城市仍在识别中");return;}
+        ArrayList<Map.Entry<String,Integer>> sorted=new ArrayList<>(counts.entrySet());
+        sorted.sort((a,b)->{
+            int c=Integer.compare(b.getValue(),a.getValue());
+            return c!=0?c:a.getKey().compareTo(b.getKey());
+        });
+        String[] labels=new String[sorted.size()+1];labels[0]="全部城市";
+        for(int i=0;i<sorted.size();i++)labels[i+1]=sorted.get(i).getKey()+" · "+sorted.get(i).getValue();
+        int selected=0;
+        if(segmentCityFilter!=null)for(int i=0;i<sorted.size();i++)if(sorted.get(i).getKey().equals(segmentCityFilter)){selected=i+1;break;}
+        choose("按城市筛选",labels,selected,i->{segmentCityFilter=i==0?null:sorted.get(i-1).getKey();show();});
+    }
+    void segments(){
+        if(segmentCache==null&&!segmentsLoading&&segmentsError==null)loadSegments();
+        add(subpageBar("我的路段"),0);
+        add(txt("从本机轨迹自动识别反复走过的路段 · 至少 3 次经过",13,sub,false),8);
+        if(segmentCache!=null&&!segmentsLoading&&segmentsError==null){
+            ensureSegmentCities();
+            ensureSegmentNaming();
+        }
+        LinearLayout filters=row();
+        String cityLabel=segmentCityRunning?"城市 · 识别中…":segmentCityFailed?"城市 · 重试":"城市 · "+(segmentCityFilter==null?"全部":segmentCityFilter);
+        Chip cityFilterChip=chip(cityLabel,()->{
+            if(segmentCityFailed){segmentCityFailed=false;segmentCityError=null;ensureSegmentCities();show();}
+            else chooseSegmentCity();
+        });
+        cityFilterChip.setEnabled(!segmentCityRunning);
+        filters.addView(cityFilterChip);space(filters,6);
+        for(int i=0;i<=4;i++){
+            int index=i;
+            if(i>0)space(filters,6);
+            filters.addView(plainChip(SPORTS[i],segmentSport==i,()->{segmentSport=index;show();}));
+        }
+        HorizontalScrollView chips=new HorizontalScrollView(this);chips.setHorizontalScrollBarEnabled(false);chips.addView(filters);add(chips,12);
+        if(segmentsLoading){
+            LinearLayout loading=box(card);
+            ProgressBar bar=new ProgressBar(this);loading.addView(bar,lp(d(26),d(26)));
+            space(loading,10);loading.addView(txt("正在识别路段…",14,sub,false));
+            add(loading,10);return;
+        }
+        if(segmentsError!=null){
+            add(txt(segmentsError,14,sub,false),16);
+            add(btn("重试",0,this::loadSegments,true),8);return;
+        }
+        if(segmentCache==null)return;
+        boolean aiOn=Coach.prefs(this).contains("key"),aiNames=hasSegmentAiNames();
+        if(!demo&&(aiOn||aiNames)){
+            if(segmentNamingRunning){
+                add(txt("AI 正在结合路线 GPS 与附近地名命名 "+segmentNamingTotal+" 个路段…",13,primary,true),7);
+            }else if(segmentNamingFailed){
+                TextView retry=txt((segmentNamingError==null?"AI 命名失败":segmentNamingError)+" · 点击重试",13,sub,true);
+                retry.setOnClickListener(v->{segmentNamingFailed=false;segmentNamingError=null;ensureSegmentNaming();show();});
+                add(retry,7);
+            }else if(aiNames){
+                add(txt("AI 命名 · 结合路线 GPS 与附近地名，名称不超过 10 个字",12,sub,false),7);
+            }
+        }
+        int hiddenCount=0;
+        for(RouteMemory.Segment s:segmentCache)if(segmentHidden(s))hiddenCount++;
+        if(segmentsShowHidden&&hiddenCount==0)segmentsShowHidden=false;
+        if(segmentCityFilter!=null&&!segmentCityRunning){
+            boolean exists=false;
+            for(RouteMemory.Segment s:segmentCache)if(segmentCityFilter.equals(segmentCity(s))){exists=true;break;}
+            if(!exists)segmentCityFilter=null;
+        }
+        ArrayList<RouteMemory.Segment> list=new ArrayList<>();
+        for(RouteMemory.Segment s:segmentCache){
+            if(segmentHidden(s)!=segmentsShowHidden)continue;
+            if(segmentSport!=0&&s.sport!=segmentSport)continue;
+            if(segmentCityFilter!=null&&!segmentCityFilter.equals(segmentCity(s)))continue;
+            list.add(s);
+        }
+        if(list.isEmpty()){
+            LinearLayout empty=box(card);
+            String title=segmentsShowHidden?"没有隐藏的路段":segmentCityFilter!=null?"这个城市还没有识别到路段":"还没有识别到常走路线";
+            empty.addView(label(title,17));space(empty,6);
+            empty.addView(txt(segmentsShowHidden?"在路段详情中隐藏的路线会显示在这里。":
+                    "同一路段至少有 3 次经过后，会自动出现在这里。所有识别结果只保存在本机。",14,sub,false));
+            add(empty,14);
+        }else{
+            add(txt((segmentsShowHidden?"已隐藏 · ":"")+list.size()+" 个路段",13,sub,true),4);
+            for(RouteMemory.Segment s:list)segmentEntry(s);
+        }
+        if(hiddenCount>0)add(btn(segmentsShowHidden?"返回自动识别列表":"查看已隐藏的 "+hiddenCount+" 个路段",0,()->{
+            segmentsShowHidden=!segmentsShowHidden;show();
+        },true),16);
+        if(!demo){
+            TextView place=txt("城市与路名 · 地名来自 Photon / © OpenStreetMap contributors  ↗",12,primary,true);
+            place.setOnClickListener(v->link("https://www.openstreetmap.org/copyright"));
+            add(place,16);
+        }
+    }
+    void segmentEntry(RouteMemory.Segment s){
+        LinearLayout l=row();clip(l,card,21);pad(l,10,10);
+        FrameLayout frame=new FrameLayout(this);clip(frame,TrailView.NIGHT,15);
+        RouteShapeView shape=new RouteShapeView(this,s.points,0xff9bea9f);
+        frame.addView(shape,new FrameLayout.LayoutParams(M,M));
+        l.addView(frame,lp(d(98),d(78)));space(l,13);LinearLayout text=col();
+        TextView name=label(segmentName(s),16);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(name);
+        space(text,5);
+        text.addView(txt(SPORTS[s.sport]+" · "+fmt("%.1f km",s.meters/1000)+" · 爬升 "+s.ascent+" m",12,sub,false));
+        space(text,8);
+        text.addView(txt(s.visits.size()+" 次经过 · 最近 "+RouteMemory.day(s.last)+(segmentHidden(s)?" · 已隐藏":""),13,primary,true));
+        flex(l,text);l.setContentDescription(segmentName(s)+"，"+s.visits.size()+" 次经过，爬升 "+s.ascent+" 米");
+        l.setOnClickListener(v->{selectedSegment=s;show();});add(l,10);
+    }
+    void loadSegmentTimes(RouteMemory.Segment s){
+        if(s.timesLoaded||s.timesLoading)return;
+        s.timesLoading=true;
+        int generation=++segmentTimesGeneration;
+        boolean useDemo=demo;
+        if(useDemo&&examples==null)examples=Track.examples();
+        final List<Track> source=new ArrayList<>(useDemo?examples:all);
+        Sync.io.execute(()->{
+            try{
+                for(RouteMemory.Visit visit:s.visits){
+                    Track meta=null;
+                    for(Track t:source)if(t.id.equals(visit.routeId)){meta=t;break;}
+                    if(meta==null)continue;
+                    try{
+                        Track full=useDemo?meta:store.detail(meta);
+                        visit.seconds=RouteMemory.visitSeconds(full,visit);
+                    }catch(Exception ignored){}
+                }
+            }finally{
+                s.timesLoading=false;s.timesLoaded=true;
+                if(!useDemo)try{SegmentRepository.saveVisitTimes(store,s);}catch(Exception ignored){}
+                int done=generation;
+                runOnUiThread(()->{
+                    if(!isDestroyed()&&done==segmentTimesGeneration&&selectedSegment==s)show();
+                });
+            }
+        });
+    }
+    Track segmentTrack(RouteMemory.Segment s){
+        Track t=new Track();t.id="sample-seg-"+s.id+"-"+s.points.size()+"-"+Math.round(s.points.get(0).lat*1e5)+"-"+Math.round(s.points.get(0).lon*1e5);
+        t.name=segmentName(s);t.sport=s.sport;t.meters=s.meters;t.ascent=s.ascent;t.count=s.points.size();t.start=s.last;
+        boolean first=true;
+        for(RouteMemory.Geo g:s.points){
+            t.points.add(new Track.Pt(g.lat,g.lon,0,0,Float.NaN,0,first));first=false;
+        }
+        return t;
+    }
+    void segmentDetail(){
+        RouteMemory.Segment s=selectedSegment;
+        add(subpageBar("路段详情"),0);
+        segmentMapTrack=segmentTrack(s);
+        space(body,14);body.addView(routeMap(segmentMapTrack),lp(M,d(270)));
+        TextView name=label(segmentName(s),23);name.setSingleLine();name.setEllipsize(android.text.TextUtils.TruncateAt.END);add(name,14);
+        add(txt(SPORTS[s.sport]+" · "+fmt("%.1f km",s.meters/1000)+" · "+s.visits.size()+" 次经过",14,sub,false),7);
+        double best=-1;boolean anyTime=false,anyFull=false;
+        if(s.timesLoaded)for(RouteMemory.Visit v:s.visits)if(v.seconds>0){
+            anyTime=true;
+            if(v.coverage>=.9f){anyFull=true;if(best<0||v.seconds<best)best=v.seconds;}
+        }
+        LinearLayout stats=box(card);
+        statPair(stats,"路段长度",fmt("%.1f km",s.meters/1000),"累计爬升",s.ascent+" m");
+        statPair(stats,"经过次数",s.visits.size()+" 次","最快用时",best>0?duration((int)Math.round(best)):"—");
+        add(stats,12);
+        if(s.timesLoaded&&!anyTime)add(txt("原始记录缺少时间戳，无法计算路段用时。",13,sub,false),8);
+        else if(s.timesLoaded&&!anyFull)add(txt("暂无完整经过记录，无法计算最快用时。",13,sub,false),8);
+        LinearLayout actions=row();
+        flex(actions,btn("重命名",0,()->renameSegment(s),true));space(actions,8);
+        flex(actions,btn(segmentHidden(s)?"恢复显示":"隐藏路段",0,()->toggleSegmentHidden(s),true));
+        add(actions,14);
+        heading("经过记录",null,null);
+        for(RouteMemory.Visit v:s.visits){
+            LinearLayout row=row();pad(row,0,8);
+            LinearLayout text=col();
+            TextView title=txt(v.title,15,ink,true);title.setSingleLine();title.setEllipsize(android.text.TextUtils.TruncateAt.END);text.addView(title);
+            space(text,4);text.addView(txt(Instant.ofEpochMilli(v.start).atZone(Track.ZONE).format(java.time.format.DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm")),12,sub,false));
+            flex(row,text);
+            String timeText=v.seconds>0?(v.coverage<.9f?"部分 ":"")+duration((int)Math.round(v.seconds)):"—";
+            row.addView(txt(timeText,14,primary,true));
+            row.addView(txt("  ›",18,sub,true));
+            row.setContentDescription("查看「"+v.title+"」的运动详情");
+            row.setOnClickListener(clicked->openVisit(v,s));
+            add(row,0);
+        }
+        add(btn("返回我的路段",0,()->{selectedSegment=null;show();},true),16);
+        loadSegmentTimes(s);
+    }
+    void openVisit(RouteMemory.Visit visit,RouteMemory.Segment segment){
+        if(busy)return;
+        boolean useDemo=demo;
+        List<Track> source=useDemo?examples:all;
+        Track meta=null;
+        for(Track t:source)if(t.id.equals(visit.routeId)){meta=t;break;}
+        if(meta==null){toast("找不到对应的运动记录");return;}
+        segmentReturnScroll=scroll==null?0:scroll.getScrollY();
+        final Track selected=meta;
+        task("正在读取运动",()->{
+            Track result=store.detail(selected);
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                detailReturnSegment=segment;selectedSegment=null;segmentsPage=false;detail=result;show();
+            });
+            return "";
+        },false);
+    }
+    void renameSegment(RouteMemory.Segment s){
+        EditText input=new EditText(this);input.setSingleLine();input.setTextSize(16);input.setText(segmentName(s));input.selectAll();
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(SegmentNaming.MAX_NAME)});
+        LinearLayout form=col();pad(form,24,8);form.addView(input,lp(M,W));
+        form.addView(txt("名称最多 10 个字，只保存在本机，不会影响原始运动记录。",13,sub,false));
+        new MaterialAlertDialogBuilder(this).setTitle("重命名路段").setView(form)
+                .setNegativeButton("取消",null).setPositiveButton("保存",(dialog,which)->{
+                    String value=SegmentNaming.clip(input.getText().toString(),SegmentNaming.MAX_NAME);
+                    if(value.isEmpty()){toast("名称不能为空");return;}
+                    prefs.edit().putString("segname:"+s.id,value).apply();
+                    show();
+                }).show();
+    }
+    void toggleSegmentHidden(RouteMemory.Segment s){
+        boolean hidden=segmentHidden(s);
+        prefs.edit().putBoolean("seghide:"+s.id,!hidden).apply();
+        if(!hidden){selectedSegment=null;show();toast("已隐藏，可在我的路段页底部恢复");}
+        else show();
+    }
+    void clearSegmentMetadata(){
+        for(String key:new ArrayList<>(prefs.getAll().keySet())){
+            if(key.startsWith("segname:")||key.startsWith("seghide:")||key.startsWith("segai:")||key.startsWith("segaisig:")||key.startsWith("segcity:")||key.startsWith("segplaces:")||key.startsWith("compareAi:"))prefs.edit().remove(key).apply();
+        }
+    }
+
     List<Track> filter(List<Track> list){return filter(list,false);}
     List<Track> filter(List<Track> list,boolean heat){
         LocalDate now=LocalDate.now();List<Track> r=new ArrayList<>();
@@ -586,12 +1102,13 @@ public class MainActivity extends AppCompatActivity {
         return frame;
     }
     void openExpandedRoute(TrailView.Camera camera){
-        if(detail==null||map==null||expandedRoute!=null)return;
+        Track subject=detail!=null?detail:segmentMapTrack;
+        if(subject==null||map==null||expandedRoute!=null)return;
         routePreview=map;
         expandedRoute=new FrameLayout(this);
         expandedRoute.setBackgroundColor(TrailView.NIGHT);
         expandedRoute.setClickable(true);
-        map=new TrailView(this,Collections.singletonList(detail),true,false,prefs.getInt("palette",0),resolvedBase());
+        map=new TrailView(this,Collections.singletonList(subject),true,false,prefs.getInt("palette",0),resolvedBase());
         map.fullscreen=true;
         if(camera==null&&routePreview.ready&&(routePreview.cx!=routePreview.startX||routePreview.cy!=routePreview.startY||routePreview.scale!=routePreview.home)){
             camera=routePreview.camera();
@@ -603,7 +1120,7 @@ public class MainActivity extends AppCompatActivity {
         routeHeader=row();clip(routeHeader,card,24);
         routeHeader.addView(icon(R.drawable.ic_back,"返回运动详情",this::closeExpandedRoute,primary,muted));
         space(routeHeader,8);
-        TextView name=label(detail.name,17);
+        TextView name=label(subject.name,17);
         name.setSingleLine();
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         flex(routeHeader,name);
@@ -889,6 +1406,7 @@ public class MainActivity extends AppCompatActivity {
         statPair(summary,"平均心率",t.hr>0?t.hr+" bpm":"—",t.calories>0?"消耗热量":"总用时",t.calories>0?t.calories+" kcal":duration(t.elapsed));
         add(summary,12);
         coachCard(t,a);
+        timeMachineCard(t);
         if(!a.splits.isEmpty()){
             heading(bike?"每 5 公里分段":"每公里分段",null,null);
             LinearLayout l=box(card);pad(l,12,13);
@@ -1069,7 +1587,7 @@ public class MainActivity extends AppCompatActivity {
             l.addView(txt(Coach.PROVIDERS[p.getInt("provider",0)]+"  ·  "+p.getString("model",""),14,primary,true));
             space(l,6);
         }
-        l.addView(txt("打开运动详情时由 AI 生成简评，仅发送运动指标与能力档案，不含名称、时间、位置或轨迹。",14,sub,false));
+        l.addView(txt("运动详情与同路对比只发送指标摘要，不含名称、日期或轨迹。「我的路段」会用路线关键 GPS 查询附近城市和地名；启用 AI 命名时，再将这些地名与关键点发送给 AI。",14,sub,false));
         space(l,10);
         l.addView(btn(enabled?"更换供应商或密钥":"配置 AI 服务",0,()->{
             if(!busy)choose("选择 AI 供应商",Coach.PROVIDERS,p.getInt("provider",-1),this::coachDialog);
@@ -1157,8 +1675,265 @@ public class MainActivity extends AppCompatActivity {
         if(t.coachText!=null)display.saved();
         display.load(false);
     }
+    void timeMachineCard(Track t){
+        if(t.count<2||t.sport<1||t.sport>4)return;
+        LinearLayout panel=box(card),head=row();
+        flex(head,label("同路时光机",18));
+        head.addView(txt("自动匹配",12,primary,true));panel.addView(head);
+        space(panel,7);
+        TextView status=txt("正在从历史轨迹里寻找同一条路…",14,sub,true);status.setLineSpacing(d(3),1);
+        panel.addView(status);space(panel,9);
+        MaterialButton open=btn("对比这两次",R.drawable.ic_arrow,()->{
+            if(timeFor==t&&timeMatches!=null&&!timeMatches.isEmpty())openTimeMachine(t,timeMatches.get(0).route.track);
+        },true);open.setVisibility(View.GONE);panel.addView(open,lp(M,W));
+        add(panel,12);
+        timeFor=t;timeMatches=null;int generation=++timeGeneration;
+        boolean useDemo=demo;
+        if(useDemo&&examples==null)examples=Track.examples();
+        final List<Track> source=new ArrayList<>(useDemo?examples:all);
+        final boolean demoMode=useDemo;
+        Sync.io.execute(()->{
+            try{
+                ArrayList<RouteMemory.Route> routes=ensureRoutes(source,demoMode);
+                List<RouteMemory.Match> matches=RouteMemory.matches(RouteMemory.from(t),routes);
+                runOnUiThread(()->{
+                    if(isDestroyed()||detail!=t||generation!=timeGeneration)return;
+                    timeMatches=matches;
+                    if(matches.isEmpty()){
+                        status.setText("还没有找到同一条路线。再完成一次相同路线，就能和过去的自己对比。");
+                        return;
+                    }
+                    RouteMemory.Match match=matches.get(0);
+                    status.setText("第 "+(matches.size()+1)+" 次走这条路\n最接近的是 "+RouteMemory.day(match.route.track.start)+" · "+match.route.track.name);
+                    open.setVisibility(View.VISIBLE);
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(isDestroyed()||detail!=t||generation!=timeGeneration)return;
+                    status.setText("暂时无法匹配历史路线，请稍后再试。");
+                });
+            }
+        });
+    }
+    void closeCompare(){
+        compareGeneration++;compareAiGeneration++;
+        comparePage=false;compareLoading=false;compareError=null;
+        compareCurrent=null;compareOther=null;comparison=null;
+        compareAiFingerprint=null;compareAiText=null;compareAiError=null;compareAiLoading=false;
+        show();
+        if(scroll!=null)scroll.post(()->{if(scroll!=null)scroll.scrollTo(0,compareBackScroll);});
+    }
+    void openTimeMachine(Track current,Track otherMeta){
+        if(current==null||otherMeta==null)return;
+        compareBackScroll=scroll==null?0:scroll.getScrollY();
+        int generation=++compareGeneration;
+        comparePage=true;compareLoading=true;compareError=null;compareCurrent=current;compareOther=null;comparison=null;
+        compareAiFingerprint=null;compareAiText=null;compareAiError=null;compareAiLoading=false;compareAiGeneration++;
+        show();
+        boolean useDemo=demo;
+        final List<Track> snapshot=useDemo&&examples!=null?new ArrayList<>(examples):null;
+        Sync.io.execute(()->{
+            try{
+                Track full=null;
+                if(snapshot!=null)for(Track t:snapshot)if(t.id.equals(otherMeta.id)){full=t;break;}
+                if(full==null)full=store.detail(otherMeta);
+                RouteMemory.Compare result=RouteMemory.compare(current,full);
+                final Track fullTrack=full;
+                final RouteMemory.Compare cmp=result;
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=compareGeneration||!comparePage)return;
+                    compareLoading=false;compareOther=fullTrack;comparison=cmp;
+                    show();
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=compareGeneration||!comparePage)return;
+                    compareLoading=false;compareError="无法读取这次运动，请返回重试。";show();
+                });
+            }
+        });
+    }
+    void compareScreen(){
+        if(compareCurrent==null||comparePage==false)return;
+        add(subpageBar("同路时光机"),0);
+        if(compareLoading){
+            LinearLayout l=box(card);ProgressBar bar=new ProgressBar(this);l.addView(bar,lp(d(26),d(26)));space(l,10);
+            l.addView(txt("正在加载历史路线并按里程对齐…",14,sub,false));add(l,14);return;
+        }
+        if(compareError!=null||comparison==null){
+            add(txt(compareError==null?"没有可用的对比数据。":compareError,14,sub,false),16);
+            add(btn("返回运动详情",0,this::closeCompare,true),12);return;
+        }
+        Track a=compareCurrent,b=compareOther;
+        add(txt("本次 · "+a.day(),13,primary,true),8);
+        add(txt("上次 · "+b.day()+" · "+b.name,13,sub,false),4);
+        LinearLayout frame=new LinearLayout(this);frame.setOrientation(LinearLayout.VERTICAL);clip(frame,TrailView.NIGHT,24);pad(frame,0,0);
+        FrameLayout mapBox=new FrameLayout(this);
+        map=new TrailView(this,Arrays.asList(a,b),true,false,prefs.getInt("palette",0),resolvedBase());
+        map.setRouteColors(0xff7ef0d0,0xffffb36b);
+        mapBox.addView(map,new FrameLayout.LayoutParams(M,M));
+        LinearLayout zoom=zoomButtons(false);
+        FrameLayout.LayoutParams side=new FrameLayout.LayoutParams(W,W,Gravity.END|Gravity.CENTER_VERTICAL);side.setMarginEnd(d(10));
+        mapBox.addView(zoom,side);
+        frame.addView(mapBox,lp(M,d(252)));add(frame,14);
+        LinearLayout legend=row();pad(legend,4,10);
+        legend.addView(dot(0xff7ef0d0));space(legend,5);legend.addView(txt("本次",12,sub,true));space(legend,14);
+        legend.addView(dot(0xffffb36b));space(legend,5);legend.addView(txt("上次",12,sub,true));space(legend,12);flex(legend,txt("按里程对齐",11,sub,false));
+        add(legend,0);
+
+        LinearLayout table=box(card);
+        LinearLayout head=row();pad(head,0,4);
+        flex(head,txt("",12,sub,true));head.addView(txt("本次",12,primary,true),new LinearLayout.LayoutParams(d(86),W));head.addView(txt("上次",12,sub,true),new LinearLayout.LayoutParams(d(86),W));
+        table.addView(head);
+        compareRow(table,"用时",duration(a.secs),duration(b.secs));
+        compareRow(table,"配速 / 均速",a.pace(),b.pace());
+        compareRow(table,"平均心率",a.hr>0?a.hr+" bpm":"—",b.hr>0?b.hr+" bpm":"—");
+        add(table,12);
+        TextView delta=txt(compareDelta(a,b),14,ink,true);delta.setLineSpacing(d(3),1);add(delta,12);
+
+        if(!comparison.valid){
+            add(txt("原始记录的时间戳不足，无法生成按里程对齐的曲线。",14,sub,false),16);
+        }else{
+            boolean bike=a.sport==2;
+            float[] ra=new float[comparison.speedA.length],rb=new float[comparison.speedB.length];
+            for(int i=0;i<ra.length;i++){
+                ra[i]=rate(comparison.speedA[i],bike);rb[i]=rate(comparison.speedB[i],bike);
+            }
+            compareChart(bike?"速度对比":"配速对比",bike?"km/h":"配速",ra,rb,bike?false:true,bike?false:true);
+            if(RouteMemory.has(comparison.hrA)&&RouteMemory.has(comparison.hrB))
+                compareChart("心率对比","bpm",comparison.hrA,comparison.hrB,false,false);
+            if(RouteMemory.has(comparison.powerA)&&RouteMemory.has(comparison.powerB))
+                compareChart("功率对比","W",comparison.powerA,comparison.powerB,false,false);
+            addSectionDelta(bike,ra,rb);
+        }
+        compareAiCard(comparison);
+        add(txt("对比以同方向整条路线为基准。配速、心率会随天气、恢复和路线细节变化，只用于回看，不构成训练结论。",12,sub,false),16);
+    }
+    float rate(float speed,boolean bike){
+        if(!Float.isFinite(speed)||speed<=.1f)return Float.NaN;
+        return bike?speed*3.6f:1000f/speed;
+    }
+    void compareRow(LinearLayout table,String label,String a,String b){
+        LinearLayout row=row();pad(row,0,8);
+        flex(row,txt(label,14,sub,false));
+        row.addView(txt(a,15,ink,true),new LinearLayout.LayoutParams(d(86),W));
+        row.addView(txt(b,15,sub,true),new LinearLayout.LayoutParams(d(86),W));
+        table.addView(row);
+    }
+    String compareDelta(Track a,Track b){
+        if(a.secs<=0||b.secs<=0||a.meters<=0||b.meters<=0)return "这次与上次的路线已对齐。";
+        double value;
+        String main;
+        if(a.sport==2){
+            double sa=a.meters*3.6/a.secs,sb=b.meters*3.6/b.secs;
+            value=sa-sb;
+            main=Math.abs(value)<.05?"均速基本一致":(value>0?"快 ":"慢 ")+fmt("%.1f km/h",Math.abs(value));
+        }else{
+            double pa=a.secs*1000/a.meters,pb=b.secs*1000/b.meters;
+            value=pa-pb;
+            main=Math.abs(value)<1?"配速基本一致":(value<0?"快 ":"慢 ")+Math.round(Math.abs(value))+" 秒/km";
+        }
+        StringBuilder out=new StringBuilder("本次 vs 上次：").append(main);
+        if(a.hr>0&&b.hr>0){
+            int h=a.hr-b.hr;
+            out.append(" · 平均心率").append(h==0?"相同":(h>0?"高 ":"低 ")+Math.abs(h)+" bpm");
+        }
+        if(Math.abs(a.meters-b.meters)>Math.max(a.meters,b.meters)*.03)
+            out.append(" · 距离略有差异");
+        return out.toString();
+    }
+    void compareChart(String title,String unit,float[] a,float[] b,boolean pace,boolean invert){
+        LinearLayout l=box(card),head=row();
+        flex(head,label(title,17));
+        head.addView(dot(primary));space(head,4);head.addView(txt("本次",11,sub,true));space(head,9);
+        head.addView(dot(0xffd9822b));space(head,4);head.addView(txt("上次",11,sub,true));
+        l.addView(head,lp(M,W));space(l,8);
+        l.addView(new CompareChart(this,a,b,primary,0xffd9822b,unit,pace,invert,sub),lp(M,d(148)));
+        add(l,12);
+    }
+    View dot(int color){
+        View v=new View(this);GradientDrawable g=new GradientDrawable();g.setShape(GradientDrawable.OVAL);g.setColor(color);v.setBackground(g);
+        v.setLayoutParams(lp(d(9),d(9)));
+        return v;
+    }
+    void addSectionDelta(boolean bike,float[] a,float[] b){
+        float[] sa=RouteMemory.sections(a),sb=RouteMemory.sections(b);
+        int best=-1;float magnitude=0;
+        for(int i=0;i<sa.length;i++){
+            if(!Float.isFinite(sa[i])||!Float.isFinite(sb[i]))continue;
+            float d=sa[i]-sb[i];
+            if(Math.abs(d)>magnitude){magnitude=Math.abs(d);best=i;}
+        }
+        TextView note=txt("同一条路按里程分为 8 段。",13,sub,false);add(note,14);
+        if(best<0||magnitude<(bike?.15f:1f)){
+            add(txt("本次与上次的区间表现比较接近。",14,ink,true),5);return;
+        }
+        float d=sa[best]-sb[best];
+        String change;
+        if(bike)change=(d>0?"快 ":"慢 ")+fmt("%.1f km/h",Math.abs(d));
+        else change=(d<0?"快 ":"慢 ")+Math.round(Math.abs(d))+" 秒/km";
+        add(txt("差异最大：第 "+(best+1)+" 段（"+fmt("%d–%d%%",best*100/8,(best+1)*100/8)+"）本次"+change,14,ink,true),5);
+    }
+    void compareAiCard(RouteMemory.Compare cmp){
+        if(!Coach.prefs(this).contains("key"))return;
+        String data=CoachAgent.compareContext(cmp),fp;
+        try{fp=CoachAgent.fingerprint(data);}
+        catch(Exception error){return;}
+        if(!fp.equals(compareAiFingerprint)){
+            compareAiFingerprint=fp;compareAiText=null;compareAiError=null;compareAiLoading=false;
+            String cached=prefs.getString("compareAi:"+fp,"");
+            if(!cached.isEmpty())compareAiText=cached;
+        }
+        if(compareAiText==null&&compareAiError==null&&!compareAiLoading)startCompareAi(data,fp);
+        LinearLayout panel=aiBox(),head=row();
+        flex(head,label("AI 差异解读",18));
+        head.addView(txt("AI · 仅供参考",12,primary,true));panel.addView(head);
+        space(panel,7);
+        panel.addView(txt("只发送本次与上次的对比数值，不含轨迹、日期或活动名称。",12,sub,false));
+        space(panel,8);
+        if(compareAiText!=null){
+            TextView ai=txt(compareAiText,15,ink,false);ai.setLineSpacing(d(3),1);panel.addView(ai,lp(M,W));
+        }else if(compareAiLoading){
+            LinearLayout loading=row();ProgressBar bar=new ProgressBar(this);loading.addView(bar,lp(d(20),d(20)));space(loading,9);
+            loading.addView(txt("正在生成差异解读…",14,sub,false));panel.addView(loading);
+        }else{
+            panel.addView(txt(compareAiError==null?"暂时无法生成解读。":compareAiError,14,sub,false));
+            space(panel,8);panel.addView(btn("重试",0,()->{
+                if(!compareAiLoading&&compareAiFingerprint!=null){startCompareAi(data,fp);show();}
+            },true),lp(M,W));
+        }
+        add(panel,14);
+    }
+    void startCompareAi(String data,String fp){
+        if(compareAiLoading)return;
+        compareAiLoading=true;compareAiError=null;int generation=++compareAiGeneration;
+        Context app=getApplicationContext();
+        Coach.workers.execute(()->{
+            try{
+                String text=Coach.compare(app,data);
+                Sync.prefs(app).edit().putString("compareAi:"+fp,text).apply();
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=compareAiGeneration||!comparePage)return;
+                    compareAiLoading=false;compareAiText=text;show();
+                });
+            }catch(Exception error){
+                runOnUiThread(()->{
+                    if(isDestroyed()||generation!=compareAiGeneration||!comparePage)return;
+                    compareAiLoading=false;compareAiError=error instanceof Coach.Failure?error.getMessage():"AI 解读失败，请检查网络或模型设置";
+                    show();
+                });
+            }
+        });
+    }
     void settings(){
         top("我的",0,"",null);
+        LinearLayout routes=row();clip(routes,card,24);pad(routes,18,16);
+        LinearLayout routeText=col();
+        routeText.addView(label("我的路段",17));space(routeText,5);
+        routeText.addView(txt("常走路段 · AI 命名",13,sub,false),lp(M,W));
+        flex(routes,routeText);routes.addView(txt("查看  ›",14,primary,true));
+        routes.setOnClickListener(v->openSegments());
+        add(routes,14);
         LinearLayout colors=box(card);colors.addView(label("应用配色",18));space(colors,6);
         colors.addView(txt(themeIndex==0&&android.os.Build.VERSION.SDK_INT<31?"当前系统低于 Android 12，自动模式使用松林绿。":"自动模式使用系统动态配色，浅色与深色随系统切换。",13,sub,false));
         space(colors,8);
@@ -1194,7 +1969,7 @@ public class MainActivity extends AppCompatActivity {
         l.addView(erase,lp(M,W));
         add(l,12);
         add(btn(demo?"退出示例":"查看示例轨迹",R.drawable.ic_map,()->{demo=!demo;sport=period=0;go(0);},true),14);
-        add(txt("迹野  1.0.1   ·   个人非商业使用\n解析使用 Garmin FIT SDK，地形底图可选。",13,sub,false),22);
+        add(txt("迹野  1.1.0   ·   个人非商业使用\n解析使用 Garmin FIT SDK，地形底图可选。",13,sub,false),22);
         TextView osm=txt("© OpenStreetMap contributors  ↗",13,primary,true);osm.setOnClickListener(v->link("https://www.openstreetmap.org/copyright"));add(osm,7);
     }
     void confirmEraseLocal(){
@@ -1205,6 +1980,7 @@ public class MainActivity extends AppCompatActivity {
                 .setPositiveButton("删除", (dialog,which)->{
                     if(busy){toast("请等待当前任务完成");return;}
                     Sync.setLaunchAuto(this,false);
+                    clearSegmentMetadata();
                     task("正在清空本机数据",()->{
                         prefs.edit().remove("last").remove("status").apply();
                         Daily.prefs(this).edit().remove("hash").remove("choice").remove("attempt").apply();
@@ -1257,7 +2033,7 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 busy=false;progress.setOnClickListener(null);progress.setVisibility(View.GONE);
-                if(refresh&&success){demo=false;detail=null;period=0;sport=0;reload();}
+                if(refresh&&success){demo=false;detail=null;detailReturnSegment=null;period=0;sport=0;reload();}
                 if(!msg.isEmpty())toast(msg);
             });
         });

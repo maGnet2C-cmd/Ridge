@@ -94,6 +94,50 @@ final class CoachAgent {
         if(Math.abs(sp.elev)>=1)s.append(" 净升").append(Math.round(sp.elev)).append("m");
     }
 
+    static String compareContext(RouteMemory.Compare c){
+        Track a=c.current,b=c.previous;
+        StringBuilder s=new StringBuilder("【同路线两次运动对比】");
+        s.append("运动 ").append(SPORTS[a.sport]);
+        s.append(" 本次距离米 ").append(Math.round(a.meters));
+        s.append(" 上次距离米 ").append(Math.round(b.meters));
+        if(a.secs>0)s.append(" 本次计时秒 ").append(a.secs);
+        if(b.secs>0)s.append(" 上次计时秒 ").append(b.secs);
+        s.append(" 本次平均配速或速度 ").append(a.pace());
+        s.append(" 上次平均配速或速度 ").append(b.pace());
+        if(a.hr>0)s.append(" 本次平均心率 ").append(a.hr);
+        if(b.hr>0)s.append(" 上次平均心率 ").append(b.hr);
+        if(a.avgPower>0)s.append(" 本次平均功率W ").append(a.avgPower);
+        if(b.avgPower>0)s.append(" 上次平均功率W ").append(b.avgPower);
+        if(a.secs>0&&b.secs>0&&a.meters>0&&b.meters>0){
+            if(a.sport==2){
+                double sa=a.meters*3.6/a.secs,sb=b.meters*3.6/b.secs;
+                s.append(" 本次较上次均速差km/h ").append(Track.fmt("%.2f",sa-sb));
+            }else{
+                double pa=a.secs*1000/a.meters,pb=b.secs*1000/b.meters;
+                s.append(" 本次较上次配速差秒每公里 ").append(Math.round(pa-pb));
+            }
+        }
+        if(c.valid){
+            float[] x=new float[c.speedA.length],y=new float[c.speedB.length];
+            for(int i=0;i<x.length;i++){
+                x[i]=a.sport==2?c.speedA[i]*3.6f:1000f/c.speedA[i];
+                y[i]=a.sport==2?c.speedB[i]*3.6f:1000f/c.speedB[i];
+            }
+            s.append("\n本次8段").append(a.sport==2?"均速km/h":"配速秒每公里").append(" ");
+            sections(s,RouteMemory.sections(x));
+            s.append("\n上次8段").append(a.sport==2?"均速km/h":"配速秒每公里").append(" ");
+            sections(s,RouteMemory.sections(y));
+        }
+        return s.toString();
+    }
+
+    private static void sections(StringBuilder s,float[] values){
+        for(int i=0;i<values.length;i++){
+            if(i>0)s.append(' ');
+            s.append(Float.isFinite(values[i])?Math.round(values[i]):"—");
+        }
+    }
+
     static int power(int watts){
         return watts>=30&&watts<=800?watts:0;
     }

@@ -17,12 +17,19 @@ final class Store extends SQLiteOpenHelper {
     }
     final File root;
     private Store(Context c){
-        super(c,"ridge.db",null,5);
+        super(c,"ridge.db",null,6);
         root=new File(c.getFilesDir(),"tracks");root.mkdirs();
     }
     @Override public void onCreate(SQLiteDatabase db){
         db.execSQL("CREATE TABLE tracks(id TEXT PRIMARY KEY, title TEXT, sport INTEGER, stamp INTEGER, meters REAL, secs INTEGER, climb INTEGER, hr INTEGER, points INTEGER, remote TEXT UNIQUE, path BLOB, source_time INTEGER NOT NULL DEFAULT 1, ai_text TEXT, ai_source TEXT, ai_ticket TEXT, ai_fp TEXT)");
         db.execSQL("CREATE INDEX timeline ON tracks(stamp DESC)");
+        createSegmentTables(db);
+    }
+    static void createSegmentTables(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE IF NOT EXISTS segments(id TEXT PRIMARY KEY, sport INTEGER NOT NULL, meters REAL NOT NULL, ascent INTEGER NOT NULL DEFAULT 0, rep_id TEXT NOT NULL, rep_from REAL NOT NULL, rep_to REAL NOT NULL, start_alt REAL, end_alt REAL, points BLOB NOT NULL, default_name TEXT, last INTEGER NOT NULL DEFAULT 0, times_loaded INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS segment_visits(segment_id TEXT NOT NULL, route_id TEXT NOT NULL, from_fraction REAL NOT NULL, to_fraction REAL NOT NULL, coverage REAL NOT NULL DEFAULT 1, seconds REAL NOT NULL DEFAULT -1, PRIMARY KEY(segment_id,route_id))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS segment_visits_route ON segment_visits(route_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS segment_meta(k TEXT PRIMARY KEY, v TEXT)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int old,int version){
         if(old<2)db.execSQL("ALTER TABLE tracks ADD COLUMN source_time INTEGER NOT NULL DEFAULT -1");
@@ -32,6 +39,7 @@ final class Store extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE tracks ADD COLUMN ai_ticket TEXT");
         }
         if(old<5)db.execSQL("ALTER TABLE tracks ADD COLUMN ai_fp TEXT");
+        if(old<6)createSegmentTables(db);
     }
     File original(String id){
         if(!id.matches("[0-9a-f]{64}"))throw new IllegalArgumentException();
@@ -83,6 +91,7 @@ final class Store extends SQLiteOpenHelper {
         Files.write(original(id).toPath(),raw);
         try {db.insertOrThrow("tracks",null,v);}
         catch(Exception ex){original(id).delete();throw ex;}
+        db.delete("segment_meta",null,null);
         return true;
     }
     ArrayList<Track> list(){
@@ -137,10 +146,17 @@ final class Store extends SQLiteOpenHelper {
         t.name=s.name;t.sport=s.sport;t.start=s.start;return t;
     }
     synchronized void delete(Track t){
-        getWritableDatabase().delete("tracks","id=?",new String[]{t.id});original(t.id).delete();
+        SQLiteDatabase db=getWritableDatabase();
+        db.delete("segment_visits","route_id=?",new String[]{t.id});
+        db.delete("segment_meta",null,null);
+        db.delete("tracks","id=?",new String[]{t.id});original(t.id).delete();
     }
     synchronized int deleteAll(){
-        getWritableDatabase().delete("tracks",null,null);
+        SQLiteDatabase db=getWritableDatabase();
+        db.delete("segment_visits",null,null);
+        db.delete("segments",null,null);
+        db.delete("segment_meta",null,null);
+        db.delete("tracks",null,null);
         File[] files=root.listFiles();
         int failures=0;
         if(files==null&&root.exists())failures++;

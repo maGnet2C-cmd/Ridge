@@ -15,6 +15,7 @@ class TrailView extends View {
     float widthDp=4.2f;
     int opacity=100;
     boolean routeLines;
+    int[] routeColors;
     volatile int base;
     volatile String warning="";
     volatile Set<String> visible=Collections.emptySet();
@@ -111,6 +112,7 @@ class TrailView extends View {
             }
         });
     }
+    void setRouteColors(int... colors){routeColors=colors;}
     void loadStyle(SharedPreferences prefs){
         routeLines=prefs.getBoolean("routeLines",true);
         widthDp=prefs.getFloat(routeLines?"routeWidth":"width",routeLines?1f:4.2f);
@@ -259,7 +261,8 @@ class TrailView extends View {
         }
         Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);
         Paint line=new Paint(1);line.setStyle(Paint.Style.STROKE);line.setStrokeJoin(Paint.Join.ROUND);line.setStrokeCap(Paint.Cap.ROUND);
-        for(Track t:tracks){
+        for(int trackIndex=0;trackIndex<tracks.size();trackIndex++){
+            Track t=tracks.get(trackIndex);
             Path path=new Path();
             int[] points=Projected.get(t,store).xy;float sx=0,sy=0;
             for(int i=0;i<points.length;i+=2){
@@ -268,11 +271,14 @@ class TrailView extends View {
                 if(i==0){sx=nx;sy=ny;}
                 if(cut)path.moveTo(nx,ny);else path.lineTo(nx,ny);
             }
-            int route=interactive?(Tiles.dark(base)?0xffbcff9a:0xff006557):thumbnailInk;
-            int glow=lightThumbnail?androidx.core.graphics.ColorUtils.setAlphaComponent(route,44):0x6636caa2;
+            int route=routeColors!=null&&trackIndex<routeColors.length?routeColors[trackIndex]
+                    :interactive?(Tiles.dark(base)?0xffbcff9a:0xff006557):thumbnailInk;
+            int glow=routeColors!=null?androidx.core.graphics.ColorUtils.setAlphaComponent(route,44)
+                    :lightThumbnail?androidx.core.graphics.ColorUtils.setAlphaComponent(route,44):0x6636caa2;
             line.setStrokeWidth(dp*f*(interactive?8:5));line.setColor(glow);c.drawPath(path,line);
             line.setStrokeWidth(dp*f*(interactive?3.6f:2.3f));line.setColor(route);c.drawPath(path,line);
-            line.setColor(lightThumbnail?thumbnailBackground:Color.WHITE);c.drawCircle(sx,sy,dp*f*3,line);
+            line.setColor(routeColors!=null?route:(lightThumbnail?thumbnailBackground:Color.WHITE));
+            c.drawCircle(sx,sy,dp*f*3,line);
         }
         return b;
     }

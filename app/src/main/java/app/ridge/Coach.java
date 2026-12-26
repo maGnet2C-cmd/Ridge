@@ -21,6 +21,14 @@ final class Coach {
     static final String[] MODELS={"gpt-4.1-mini","claude-haiku-4-5","deepseek-v4-flash"};
     static final String[] URLS={"https://api.openai.com/v1/chat/completions",
         "https://api.anthropic.com/v1/messages","https://api.deepseek.com/chat/completions"};
+    static final String NAME_PROMPT="你是迹野内置的路线命名助手。输入是若干条私人路线的 GPS 关键点、爬升与海拔、附近 OSM 地名。为每条路线起一个简短、具体、有辨识度的简体中文名称。\n"
+        +"规则：每个名称 2–10 个字符，不能含数字、距离、日期、标点、表情或“路线/路段/我的”等泛称；优先使用输入中真实出现的道路、社区、山水、公园等地名，例如“灵隐路上山”“西湖环湖”“北山街”。\n"
+        +"起点低、终点高且高差明显时可称“××上山”；起点高、终点低可称“××下山”；高差很小时不要据此推断。没有依据时不要编造具体地名，可用谨慎的方向或地形特征。\n"
+        +"输入中的“已用名称”不要重复；同一地点不同路线可用方向或特征区分。\n"
+        +"输出规则：每条路线恰好一行，行数与输入条目数一致且顺序一致；只输出名称，不要编号、引号、解释或 Markdown。";
+    static final String COMPARE_PROMPT="你是迹野内置的运动分析教练。输入是同一条路线本次与历史一次的对比摘要。只根据输入数值，用三行简体中文解释这次变化。\n"
+        +"规则：变化行必须引用具体数值；单次对比不能推断天气、睡眠、恢复或能力等因果，只能写“可能相关”；不编造缺失数据，不写“缺少××”；不做医疗诊断。\n"
+        +"输出规则：只输出三行，依次以“变化｜”“解读｜”“建议｜”开头，每行一句话；整段含标点最多150字，不写标题、列表符号、Markdown或推理过程。";
     static final String PROMPT="你是迹野内置的运动分析教练，熟悉耐力运动训练。根据输入的单次运动记录与个人能力档案，完成专业、克制的中文分析。\n"
         +"分析步骤：先判断运动类型、时长与强度（骑行优先参考FTP/功率和心率分区，跑步等优先参考配速/速度与心率分区）；再找出1–2个最重要的数据特征或变化，用具体数值支持；最后给1条与数据直接相关的恢复或下一次训练建议。\n"
         +"数据规则：只使用输入中给出的数值，不编造、不推测缺失指标；输入没有的字段（包括最大心率、FTP等）不要提及，也不要输出“缺少××”“无法判断”之类的话，直接用已有数据完成分析。标注“已过期”或“仅参考”的档案只能作为参考。本次峰值心率不是个人最大心率，平均功率不是标准化功率，训练效果只作参考。\n"
@@ -80,6 +88,9 @@ final class Coach {
         return payload(provider,model,data,PROMPT);
     }
     static JSONObject payload(int provider,String model,String data,String prompt)throws JSONException{
+        return payload(provider,model,data,prompt,320);
+    }
+    static JSONObject payload(int provider,String model,String data,String prompt,int maxTokens)throws JSONException{
         JSONObject obj=new JSONObject().put("model",model);
         JSONArray messages=new JSONArray();
         if(data!=null){
@@ -87,11 +98,11 @@ final class Coach {
             else messages.put(message("system",prompt));
         }
         messages.put(message("user",data==null?"Reply only OK":data));
-        obj.put("messages",messages).put(provider==0?"max_completion_tokens":"max_tokens",data==null?32:320);
+        obj.put("messages",messages).put(provider==0?"max_completion_tokens":"max_tokens",data==null?32:maxTokens);
         if(provider==2&&model.startsWith("deepseek-v4"))obj.put("thinking",new JSONObject().put("type","disabled"));
         return obj;
     }
-    static String summary(int provider,JSONObject obj)throws Exception{
+    static String extract(int provider,JSONObject obj)throws Exception{
         String text="";
         if(provider==1){
             JSONArray blocks=obj.getJSONArray("content");
@@ -103,20 +114,44 @@ final class Coach {
             JSONObject msg=obj.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
             if(!msg.isNull("content")&&msg.isNull("refusal"))text=msg.getString("content");
         }
+        return text;
+    }
+    static String tidy(String text)throws Exception{
         text=text.replace("\r","").replaceAll("[\\t ]+"," ").trim();
         text=text.replaceAll(" *\\n+ *","\n").trim();
         if(text.isEmpty())throw new Failure("模型未返回文字，请检查模型设置");
-        int limit=text.startsWith("强度｜")?160:100;
+        return text;
+    }
+    static String clampSummary(String text){
+        int limit=text.startsWith("强度｜")||text.startsWith("变化｜")?160:100;
         if(text.codePointCount(0,text.length())<=limit)return text;
         String head=text.substring(0,text.offsetByCodePoints(0,limit-1));
         int end=Math.max(head.lastIndexOf('。'),Math.max(head.lastIndexOf('！'),head.lastIndexOf('？')));
         return end>=25?head.substring(0,end+1):head+"…";
     }
+    static String summary(int provider,JSONObject obj)throws Exception{
+        return clampSummary(tidy(extract(provider,obj)));
+    }
     static final class Failure extends IOException{Failure(String msg){super(msg);}}
     static String request(int provider,String model,String key,String data)throws Exception{
         return request(provider,model,key,data,PROMPT);
     }
+    static String compare(Context context,String data)throws Exception{
+        SharedPreferences p=prefs(context);
+        int provider=p.getInt("provider",0);
+        String model=p.getString("model",""),alias=p.getString("alias","");
+        return request(provider,model,read(context,alias),data,COMPARE_PROMPT);
+    }
+    static String nameRoutes(Context context,String data)throws Exception{
+        SharedPreferences p=prefs(context);
+        int provider=p.getInt("provider",0);
+        String model=p.getString("model",""),alias=p.getString("alias","");
+        return tidy(send(provider,model,read(context,alias),data,NAME_PROMPT,700));
+    }
     static String request(int provider,String model,String key,String data,String prompt)throws Exception{
+        return clampSummary(tidy(send(provider,model,key,data,prompt,320)));
+    }
+    static String send(int provider,String model,String key,String data,String prompt,int maxTokens)throws Exception{
         HttpsURLConnection h=(HttpsURLConnection)new URL(URLS[provider]).openConnection();
         try{
             h.setConnectTimeout(12000);h.setReadTimeout(45000);
@@ -125,7 +160,7 @@ final class Coach {
             if(provider==1){
                 h.setRequestProperty("x-api-key",key);h.setRequestProperty("anthropic-version","2023-06-01");
             }else h.setRequestProperty("Authorization","Bearer "+key);
-            byte[] bytes=payload(provider,model,data,prompt).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] bytes=payload(provider,model,data,prompt,maxTokens).toString().getBytes(StandardCharsets.UTF_8);
             h.setDoOutput(true);h.setFixedLengthStreamingMode(bytes.length);
             try(OutputStream out=h.getOutputStream()){out.write(bytes);}
             int code=h.getResponseCode();
@@ -136,7 +171,7 @@ final class Coach {
                 default->"服务暂不可用（"+code+"）";
             });
             try(InputStream in=h.getInputStream()){
-                return summary(provider,new JSONObject(new String(FilesIO.bytes(in,262144),StandardCharsets.UTF_8)));
+                return extract(provider,new JSONObject(new String(FilesIO.bytes(in,262144),StandardCharsets.UTF_8)));
             }
         }finally{h.disconnect();}
     }

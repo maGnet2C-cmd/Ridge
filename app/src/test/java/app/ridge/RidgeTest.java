@@ -27,6 +27,17 @@ public class RidgeTest {
         "<trkpt lat='30.001' lon='120'><ele>25</ele><time>2025-03-01T10:00:35Z</time></trkpt>"+
         "</trkseg><trkseg><trkpt lat='31' lon='120'/></trkseg></trk></gpx>").getBytes();
     }
+    byte[] longGpx(int day,String name){
+        StringBuilder s=new StringBuilder("<gpx version='1.1'><trk><name>").append(name).append("</name><type>running</type><trkseg>");
+        java.time.Instant start=java.time.Instant.parse("2025-03-01T10:00:00Z").plusSeconds((day-1)*86400L);
+        for(int i=0;i<=200;i++){
+            double lat=30+i*0.00005,ele=15+i*0.05;
+            String time=java.time.format.DateTimeFormatter.ISO_INSTANT.format(start.plusSeconds(i*8L));
+            s.append("<trkpt lat='").append(String.format(Locale.ROOT,"%.6f",lat)).append("' lon='120'><ele>")
+                    .append(String.format(Locale.ROOT,"%.1f",ele)).append("</ele><time>").append(time).append("</time></trkpt>");
+        }
+        return s.append("</trkseg></trk></gpx>").toString().getBytes();
+    }
     @Test public void gps()throws Exception{
         Track t=FilesIO.parse(gpx());assertEquals(111,t.meters,1);assertEquals(10,t.ascent);assertEquals(35,t.secs);
         assertEquals(1,t.sport);assertTrue(t.points.get(2).cut);assertTrue(t.count==3);
@@ -531,8 +542,8 @@ public class RidgeTest {
         assertFalse(panel.getChildAt(4).isClickable());
         assertEquals("深圳",Daily.prefs(a).getString("city",""));
         a.go(4);shot(a,name+"Settings");
-        assertAlignment(a.body.getChildAt(1),a.body.getChildAt(2));
-        assertAlignment(a.body.getChildAt(1),a.body.getChildAt(3));
+        assertAlignment(a.body.getChildAt(2),a.body.getChildAt(3));
+        assertAlignment(a.body.getChildAt(2),a.body.getChildAt(4));
         a.finish();Store.instance=null;
     }
     String testZones(){
@@ -754,6 +765,266 @@ public class RidgeTest {
         }
         return count;
     }
+    View findFirst(View v,Class<?> type){
+        if(type.isInstance(v))return v;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++){View found=findFirst(group.getChildAt(i),type);if(found!=null)return found;}
+        }
+        return null;
+    }
+    boolean hasText(View v,String text){
+        if(v instanceof android.widget.TextView&&((android.widget.TextView)v).getText().toString().equals(text))return true;
+        if(v instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++)if(hasText(group.getChildAt(i),text))return true;
+        }
+        return false;
+    }
+    @Test public void segmentEntryOnlyOnSettings()throws Exception{
+        Store.instance=null;MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();idle();
+        a.demo=true;a.go(0);idle();
+        assertFalse(hasText(a.body,"我的路段"));
+        a.go(2);idle();
+        assertNotNull(a.mapHeader);assertFalse(hasText(a.mapHeader,"我的路段"));
+        a.go(4);idle();
+        assertTrue(hasText(a.body.getChildAt(1),"我的路段"));
+        assertTrue(hasText(a.body.getChildAt(2),"应用配色"));
+        assertTrue(a.body.getChildAt(1).performClick());idle();
+        assertTrue(a.segmentsPage);
+    }
+    @Test public void segmentNamesAreShortAndClean(){
+        assertEquals("西湖环湖",SegmentNaming.clean("1. 西湖环湖"));
+        assertEquals("灵隐路上山",SegmentNaming.clean("灵隐路上山路线"));
+        assertEquals("西湖风景名胜区环湖",SegmentNaming.clean("西湖风景名胜区环湖骑行路线"));
+        assertEquals("西湖环湖",SegmentNaming.clean("西湖·环湖（推荐）"));
+        assertEquals("一二三四五六七八九十",SegmentNaming.clean("一二三四五六七八九十十一"));
+        assertEquals("香山下山",SegmentNaming.clean("香山·下山"));
+        ArrayList<String> names=SegmentNaming.names("1. 西湖环湖\n2. 灵隐路上山\n解释文字",2);
+        assertEquals(Arrays.asList("西湖环湖","灵隐路上山"),names);
+        assertEquals(2,SegmentNaming.names("西湖环湖\n灵隐路上山",6).size());
+    }
+    @Test public void segmentNamingUsesPlacesAndConstrainedContext()throws Exception{
+        org.json.JSONObject photon=new org.json.JSONObject("{features:[{properties:{name:'西湖音乐喷泉',street:'西湖隧道',osm_value:'attraction',city:'深圳市'}},{properties:{name:'五公园',osm_value:'park'}}]}");
+        SegmentNaming.Location location=SegmentNaming.parsePhotonLocation(photon);
+        assertEquals("深圳",location.city);
+        String places=location.places;
+        assertTrue(places.contains("西湖音乐喷泉（景点）"));assertTrue(places.contains("西湖隧道（道路）"));assertTrue(places.contains("五公园（公园）"));
+        org.json.JSONObject nominatim=new org.json.JSONObject("{name:'西湖隧道',type:'primary',address:{road:'北山街',suburb:'北山街道',city:'杭州市'}}");
+        SegmentNaming.Location fallbackLocation=SegmentNaming.parseNominatimLocation(nominatim);
+        assertEquals("杭州",fallbackLocation.city);
+        String fallback=fallbackLocation.places;
+        assertTrue(fallback.contains("西湖隧道"));assertTrue(fallback.contains("北山街（道路）"));assertTrue(fallback.contains("杭州市（城市）"));
+        RouteMemory.Segment s=new RouteMemory.Segment();s.id="seg-test";s.sport=1;s.meters=4321;s.ascent=320;s.repFrom=0;s.repTo=1;
+        s.points=new ArrayList<>();
+        for(int i=0;i<=10;i++)s.points.add(new RouteMemory.Geo(30.25+i*.001,120.15+i*.001));
+        Track full=new Track();full.name="Secret activity";full.start=LocalDate.of(2025,4,5).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        full.points.add(new Track.Pt(30.25,120.15,0,0,15,0,true));
+        full.points.add(new Track.Pt(30.251,120.151,0,0,140,0,false));
+        String context=SegmentNaming.routeContext(s,full,"五公园（公园）");
+        assertTrue(context.contains("爬升米 320"));assertTrue(context.contains("关键GPS"));
+        assertTrue(context.contains("附近地名 五公园（公园）"));assertTrue(context.contains("趋势 起低终高"));
+        assertFalse(context.contains("Secret activity"));assertFalse(context.contains("2025"));
+        String sig=SegmentNaming.signature(s);
+        s.ascent=321;assertNotEquals(sig,SegmentNaming.signature(s));
+        org.json.JSONObject body=Coach.payload(0,Coach.MODELS[0],"data",Coach.NAME_PROMPT,700);
+        assertEquals(700,body.getInt("max_completion_tokens"));
+        assertEquals("变化｜abc",Coach.summary(0,new org.json.JSONObject().put("choices",new org.json.JSONArray().put(
+                new org.json.JSONObject().put("message",new org.json.JSONObject().put("content","变化｜abc"))))));
+    }
+    @Test public void routeMemoryMatchesWholeRoute(){
+        List<Track> tracks=Track.examples();
+        ArrayList<RouteMemory.Route> routes=new ArrayList<>();
+        for(Track t:tracks)routes.add(RouteMemory.from(t));
+        RouteMemory.Route current=routes.get(0);
+        List<RouteMemory.Match> matches=RouteMemory.matches(current,routes);
+        assertFalse(matches.isEmpty());
+        assertEquals(1,current.sport());
+        for(RouteMemory.Match match:matches){
+            assertNotEquals(current.id(),match.route.id());
+            assertEquals(current.sport(),match.route.sport());
+            assertTrue(match.distance<30);
+            assertTrue(match.coverage>.9);
+        }
+    }
+    @Test public void routeMemoryDetectsAutomaticSegments(){
+        List<Track> tracks=Track.examples();
+        ArrayList<RouteMemory.Route> routes=new ArrayList<>();
+        for(Track t:tracks)routes.add(RouteMemory.from(t));
+        ArrayList<RouteMemory.Segment> segments=RouteMemory.segments(routes);
+        assertFalse(segments.isEmpty());
+        for(RouteMemory.Segment s:segments){
+            assertTrue(s.visits.size()>=3);
+            assertTrue(s.meters>=300);
+            assertTrue(s.points.size()>=2);
+            assertTrue(s.ascent>=0);
+            assertNotNull(s.repId);
+            assertFalse(s.defaultName.contains("km"));
+            assertTrue(s.defaultName.codePointCount(0,s.defaultName.length())<=10);
+        }
+    }
+    Track timedTrack(String id,int secondsPerKm,long start,double lat,boolean second)throws Exception{
+        Track t=new Track();t.id=id;t.sport=1;t.name=id;t.start=start;
+        for(int i=0;i<=30;i++){
+            double meters=i*111.0;
+            long time=start+Math.round(meters*secondsPerKm/1000.*1000);
+            Track.Pt p=new Track.Pt(lat+i*.001,120,time,140,10+i*.1f,3,false);
+            p.cadence=170;t.points.add(p);
+        }
+        t.finish();
+        return t;
+    }
+    @Test public void routeMemoryComparesAlignedEfforts()throws Exception{
+        long now=System.currentTimeMillis();
+        Track fast=timedTrack("fast",330,now,30,false);
+        Track slow=timedTrack("slow",360,now+86400000L,30,true);
+        RouteMemory.Compare compare=RouteMemory.compare(fast,slow);
+        assertTrue(compare.valid);
+        double fastSpeed=RouteMemory.average(compare.speedA),slowSpeed=RouteMemory.average(compare.speedB);
+        assertTrue(fastSpeed>slowSpeed);
+        assertTrue(RouteMemory.has(compare.hrA));
+        assertEquals(8,RouteMemory.sections(compare.speedA).length);
+    }
+    @Test public void compareContextIsPrivateAndNumeric()throws Exception{
+        long now=System.currentTimeMillis();
+        Track fast=timedTrack("secret-fast",330,now,30,false);
+        Track slow=timedTrack("secret-slow",360,now+86400000L,30,true);
+        RouteMemory.Compare compare=RouteMemory.compare(fast,slow);
+        String data=CoachAgent.compareContext(compare);
+        assertTrue(data.contains("本次距离米"));
+        assertTrue(data.contains("本次8段"));
+        assertFalse(data.contains("secret-fast"));assertFalse(data.contains("secret-slow"));
+        assertFalse(data.contains("2025"));assertFalse(data.contains("2026"));
+        org.json.JSONObject body=Coach.payload(0,Coach.MODELS[0],data,Coach.COMPARE_PROMPT);
+        assertTrue(body.toString().contains("变化｜"));
+        String reply="变化｜本次比上次慢 30 秒/km，心率高 0 bpm，路线相同。\n"
+                +"解读｜配速变慢而心率相同，可能与恢复、天气或路线状态有关，单次数据不能判断原因。\n"
+                +"建议｜下次先看轻松程度和心率，不必只看时间。";
+        assertEquals(reply,Coach.summary(0,new org.json.JSONObject().put("choices",new org.json.JSONArray().put(
+                new org.json.JSONObject().put("message",new org.json.JSONObject().put("content",reply))))));
+    }
+    @Test public void segmentsAndTimeMachineScreens()throws Exception{
+        Store.instance=null;
+        MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();idle();
+        Coach.prefs(a).edit().clear().commit();
+        a.demo=true;a.go(2);
+        a.openSegments();idle();
+        assertTrue(a.segmentsPage);
+        assertFalse(a.segmentCache==null||a.segmentCache.isEmpty());
+        RouteMemory.Segment segment=a.segmentCache.get(0);
+        String segSig=SegmentNaming.signature(segment);
+        Sync.prefs(a).edit().putString("segai:"+segment.id,"西湖环湖")
+                .putString("segaisig:"+segment.id,segSig)
+                .putString("segcity:"+segSig,"深圳").commit();
+        assertEquals("西湖环湖",a.segmentName(segment));
+        assertEquals("深圳",a.segmentCity(segment));
+        a.show();shot(a,"segments");
+        android.widget.HorizontalScrollView filterRow=(android.widget.HorizontalScrollView)findFirst(a.body,android.widget.HorizontalScrollView.class);
+        assertNotNull(filterRow);
+        android.widget.LinearLayout filterLine=(android.widget.LinearLayout)filterRow.getChildAt(0);
+        android.widget.TextView firstFilter=(android.widget.TextView)filterLine.getChildAt(0);
+        assertTrue(firstFilter.getText().toString().startsWith("城市"));
+        a.segmentCityFilter="深圳";a.show();
+        assertEquals(1,countViews(a.body,RouteShapeView.class));
+        android.widget.HorizontalScrollView filteredRow=(android.widget.HorizontalScrollView)findFirst(a.body,android.widget.HorizontalScrollView.class);
+        android.widget.TextView filteredChip=(android.widget.TextView)((android.widget.LinearLayout)filteredRow.getChildAt(0)).getChildAt(0);
+        assertTrue(filteredChip.getText().toString().startsWith("城市 · 深圳"));
+        a.segmentCityFilter=null;a.show();
+        Sync.prefs(a).edit().putString("segname:"+segment.id,"自定义名称过长测试一下").commit();
+        assertEquals("自定义名称过长测试一",a.segmentName(segment));
+        Sync.prefs(a).edit().remove("segname:"+segment.id).commit();
+        a.selectedSegment=segment;a.show();idle();idle();
+        assertTrue(segment.timesLoaded);
+        shot(a,"segmentDetail");
+        assertNotNull(a.map);assertTrue(a.map.ready);assertNotNull(a.map.layer);assertTrue(a.map.getHeight()>0);
+        a.openExpandedRoute(null);idle();assertNotNull(a.expandedRoute);assertNotNull(a.map);
+        shot(a,"segmentMapFullscreen");
+        a.getOnBackPressedDispatcher().onBackPressed();
+        assertNull(a.expandedRoute);assertNotNull(a.selectedSegment);assertNotNull(a.map);
+        RouteMemory.Visit visit=segment.visits.get(0);
+        a.openVisit(visit,segment);idle();
+        assertNotNull(a.detail);assertEquals(visit.routeId,a.detail.id);
+        assertNull(a.selectedSegment);assertFalse(a.segmentsPage);
+        a.getOnBackPressedDispatcher().onBackPressed();
+        assertNull(a.detail);assertSame(segment,a.selectedSegment);assertTrue(a.segmentsPage);
+        a.selectedSegment=null;a.segmentsPage=false;a.show();
+        a.go(1);a.open(a.examples.get(0));idle();idle();
+        assertNotNull(a.detail);
+        assertNotNull(a.timeMatches);assertFalse(a.timeMatches.isEmpty());
+        shot(a,"timeMachineDetail");
+        a.openTimeMachine(a.detail,a.timeMatches.get(0).route.track);idle();idle();
+        assertTrue(a.comparePage);assertNotNull(a.comparison);assertTrue(a.comparison.valid);
+        shot(a,"timeMachineCompare");
+        a.scroll.scrollTo(0,a.d(880));shot(a,"timeMachineCharts");
+        a.scroll.scrollTo(0,a.d(1350));shot(a,"timeMachineChartsLower");
+        String data=CoachAgent.compareContext(a.comparison),fp=CoachAgent.fingerprint(data);
+        String ai="变化｜本次比上次慢 30 秒/km，平均心率相同。\n解读｜两者变化不同步，可能与恢复、天气或路线状态有关，单次数据不能判断原因。\n建议｜下次同路线先看轻松程度和心率，不必只看时间。";
+        Sync.prefs(a).edit().putString("compareAi:"+fp,ai).commit();
+        Coach.prefs(a).edit().putString("key","demo").putInt("provider",0).putString("model","test").commit();
+        a.show();shot(a,"timeMachineAiTop");
+        a.scroll.scrollTo(0,a.d(1700));shot(a,"timeMachineAi");
+        assertTrue(hasText(a.body,ai));
+        Coach.prefs(a).edit().clear().commit();Sync.prefs(a).edit().remove("compareAi:"+fp)
+                .remove("segai:"+segment.id).remove("segaisig:"+segment.id).remove("segcity:"+segSig).commit();
+    }
+    @Test public void segmentsPersistInDatabaseAndUpdateOnNewTracks()throws Exception{
+        android.content.Context c=RuntimeEnvironment.getApplication();
+        Store.instance=null;Store db=Store.get(c);db.deleteAll();
+        try{
+            for(int i=1;i<=3;i++)assertTrue(db.add(longGpx(i,"route"+i),null,null,0));
+            ArrayList<RouteMemory.Segment> built=SegmentRepository.loadOrBuild(db,db.list());
+            assertFalse(built.isEmpty());
+            try(android.database.Cursor cur=db.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM segments",null)){
+                assertTrue(cur.moveToFirst());assertEquals(built.size(),cur.getInt(0));
+            }
+            RouteMemory.Segment original=built.get(0);
+            assertFalse(original.visits.isEmpty());assertTrue(original.points.size()>2);
+            ArrayList<RouteMemory.Segment> loaded=SegmentRepository.load(db);
+            assertEquals(built.size(),loaded.size());
+            RouteMemory.Segment copy=loaded.get(0);
+            assertEquals(original.id,copy.id);assertEquals(original.meters,copy.meters,0.01);assertEquals(original.ascent,copy.ascent);
+            assertEquals(original.repId,copy.repId);assertEquals(original.visits.size(),copy.visits.size());
+            assertEquals(original.points.size(),copy.points.size());
+            assertEquals(original.points.get(0).lat,copy.points.get(0).lat,1e-6);
+
+            Store.instance=null;Store reopened=Store.get(c);
+            ArrayList<RouteMemory.Segment> cached=SegmentRepository.loadOrBuild(reopened,reopened.list());
+            assertEquals(built.size(),cached.size());
+            assertEquals(copy.visits.size(),cached.get(0).visits.size());
+
+            assertTrue(reopened.add(longGpx(4,"route4"),null,null,0));
+            ArrayList<RouteMemory.Segment> updated=SegmentRepository.loadOrBuild(reopened,reopened.list());
+            assertFalse(updated.isEmpty());
+            RouteMemory.Segment grown=updated.get(0);
+            assertEquals(4,grown.visits.size());
+            try(android.database.Cursor cur=reopened.getReadableDatabase().rawQuery("SELECT COUNT(*) FROM segment_visits WHERE segment_id=?",new String[]{grown.id})){
+                assertTrue(cur.moveToFirst());assertEquals(4,cur.getInt(0));
+            }
+
+            RouteMemory.Segment shortRun=new RouteMemory.Segment();shortRun.sport=1;
+            shortRun.meters=1000;assertFalse(SegmentRepository.eligible(shortRun));shortRun.meters=1001;assertTrue(SegmentRepository.eligible(shortRun));
+            RouteMemory.Segment shortRide=new RouteMemory.Segment();shortRide.sport=2;
+            shortRide.meters=5000;assertFalse(SegmentRepository.eligible(shortRide));shortRide.meters=5001;assertTrue(SegmentRepository.eligible(shortRide));
+
+            for(RouteMemory.Visit v:grown.visits){
+                Track meta=null;for(Track t:reopened.list())if(t.id.equals(v.routeId)){meta=t;break;}
+                assertNotNull(meta);v.seconds=RouteMemory.visitSeconds(reopened.detail(meta),v);assertTrue(v.seconds>0);
+            }
+            SegmentRepository.saveVisitTimes(reopened,grown);
+            ArrayList<RouteMemory.Segment> timed=SegmentRepository.load(reopened);
+            assertTrue(timed.get(0).timesLoaded);assertTrue(timed.get(0).visits.get(0).seconds>0);
+
+            Track fourth=null;for(Track t:reopened.list())if("route4".equals(t.name)){fourth=t;break;}
+            assertNotNull(fourth);reopened.delete(fourth);
+            ArrayList<RouteMemory.Segment> afterDelete=SegmentRepository.loadOrBuild(reopened,reopened.list());
+            assertEquals(3,afterDelete.get(0).visits.size());
+            assertTrue(reopened.add(longGpx(4,"route4"),null,null,0));
+            ArrayList<RouteMemory.Segment> reAdded=SegmentRepository.loadOrBuild(reopened,reopened.list());
+            assertEquals(4,reAdded.get(0).visits.size());
+        }finally{
+            db.deleteAll();db.close();Store.instance=null;
+        }
+    }
     @Test public void fitnessCardUsesAbilityBars()throws Exception{
         Store.instance=null;android.content.Context c=RuntimeEnvironment.getApplication();
         Fitness.clear(c);
@@ -763,7 +1034,7 @@ public class RidgeTest {
         MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().get();idle();
         a.go(4);idle();shot(a,"fitnessCardTop");
         assertEquals(2,countViews(a.body,AbilityBar.class));
-        View card=a.body.getChildAt(5);
+        View card=a.body.getChildAt(6);
         a.scroll.scrollTo(0,Math.max(0,card.getTop()-a.d(12)));shot(a,"fitnessCard");
         a.scroll.scrollTo(0,Math.max(0,card.getBottom()-a.scroll.getHeight()+a.d(72)));shot(a,"fitnessCardBottom");
         a.finish();Fitness.clear(c);Sync.prefs(c).edit().clear().commit();Store.instance=null;

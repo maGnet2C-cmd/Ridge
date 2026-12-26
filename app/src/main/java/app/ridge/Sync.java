@@ -241,7 +241,11 @@ public class Sync {
             gateway.check();
             progress.accept("正在更新心率与 FTP");
             String profile=Fitness.refresh(c,reader,limited,prefix);
-            result="新增 "+counts[0]+" 条"+(counts[1]==0?" · 同步完成":" · "+counts[1]+" 条无法下载或解析")+" · "+profile;
+            progress.accept("正在更新路段数据");
+            String segmentNote="";
+            try{SegmentRepository.loadOrBuild(store,store.list());}
+            catch(Exception error){segmentNote=" · 路段更新失败";}
+            result="新增 "+counts[0]+" 条"+(counts[1]==0?" · 同步完成":" · "+counts[1]+" 条无法下载或解析")+" · "+profile+segmentNote;
         }catch(ApiError e){result=e.getMessage();}
         catch(InterruptedException e){return "已停止同步，新增 "+counts[0]+" 条";}
         catch(java.security.GeneralSecurityException e){result="本机密钥不可用，请重新连接";}
